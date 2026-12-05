@@ -92,6 +92,11 @@ service cloud.firestore {
         && (!('isGroup' in data) || data.isGroup is bool)
         && (!('offer' in data) || data.offer is map)
         && (!('answer' in data) || data.answer is map)
+        && (!('renegotiateBy' in data) || data.renegotiateBy in ['caller', 'receiver'])
+        && (!('callerMuted' in data) || data.callerMuted is bool)
+        && (!('callerCameraOff' in data) || data.callerCameraOff is bool)
+        && (!('receiverMuted' in data) || data.receiverMuted is bool)
+        && (!('receiverCameraOff' in data) || data.receiverCameraOff is bool)
         && (!('endedAt' in data) || data.endedAt is number);
     }
 

@@ -112,7 +112,11 @@ export class PeerMeshManager {
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' },
             { urls: 'stun:stun2.l.google.com:19302' },
+            { urls: 'stun:stun3.l.google.com:19302' },
+            { urls: 'stun:stun4.l.google.com:19302' },
+            { urls: 'stun:stun.cloudflare.com:3478' },
           ],
+          iceCandidatePoolSize: 10,
         },
       };
 
@@ -671,29 +675,59 @@ export class PeerMeshManager {
     return this.localStream;
   }
 
+  private tuneMediaConnectionQuality(mediaConn: MediaConnection) {
+    try {
+      const pc = (mediaConn as any).peerConnection as RTCPeerConnection | undefined;
+      if (!pc || pc.signalingState === 'closed') return;
+      for (const sender of pc.getSenders()) {
+        if (!sender.track) continue;
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) {
+          params.encodings = [{}];
+        }
+        if (sender.track.kind === 'video') {
+          params.degradationPreference = 'balanced';
+          params.encodings[0] = {
+            ...params.encodings[0],
+            maxBitrate: 1_200_000,
+            maxFramerate: 30,
+          };
+        } else if (sender.track.kind === 'audio') {
+          params.encodings[0] = {
+            ...params.encodings[0],
+            maxBitrate: 64_000,
+          };
+        }
+        sender.setParameters(params).catch(() => {});
+      }
+    } catch {
+      // ignore if unsupported
+    }
+  }
+
   // Setup incoming PeerJS MediaConnection (call)
   private setupIncomingMediaConnection(mediaConn: MediaConnection) {
     const peerId = mediaConn.peer;
+    const participantUserId = peerId.startsWith('syncwave-') ? peerId.replace(/^syncwave-/, '').replace(/-\d{4}$/, '') : peerId;
     this.mediaConnections.set(peerId, mediaConn);
 
     // Answer with localStream if available, or empty stream
     if (this.localStream) {
       mediaConn.answer(this.localStream);
     } else {
-      // If user hasn't yet acquired mic, answer when stream is provided or empty
       const dummy = new MediaStream();
       mediaConn.answer(dummy);
     }
+    this.tuneMediaConnectionQuality(mediaConn);
 
     mediaConn.on('stream', (remoteStream) => {
-      console.log(`[PeerJS Call] Received remote stream from ${peerId}`);
-      this.callbacks.onRemoteStream(peerId, remoteStream);
-      this.monitorSpeaking(peerId, remoteStream);
+      const freshStream = new MediaStream(remoteStream.getTracks());
+      this.callbacks.onRemoteStream(participantUserId, freshStream);
+      this.monitorSpeaking(participantUserId, freshStream);
     });
 
     mediaConn.on('close', () => {
-      console.log(`[PeerJS Call] MediaConnection closed from ${peerId}`);
-      this.callbacks.onRemoteStreamRemoved(peerId);
+      this.callbacks.onRemoteStreamRemoved(participantUserId);
       this.mediaConnections.delete(peerId);
     });
 
@@ -703,7 +737,14 @@ export class PeerMeshManager {
   }
 
   // Start outgoing call to peer or group room
-  public startCall(callId: string, callType: 'audio' | 'video', targetId: string, isGroup: boolean, localStream: MediaStream) {
+  public startCall(
+    callId: string,
+    callType: 'audio' | 'video',
+    targetId: string,
+    isGroup: boolean,
+    localStream: MediaStream,
+    participantUserIds: string[] = []
+  ) {
     this.setLocalStream(localStream);
 
     const callPayload = {
@@ -720,21 +761,24 @@ export class PeerMeshManager {
     };
 
     if (isGroup) {
-      // Broadcast call invitation to all connected peers
       this.broadcastToDataChannels(callPayload);
 
-      // Call each peer directly
+      const dialedPeers = new Set<string>();
       for (const [, info] of this.connectedPeers) {
+        dialedPeers.add(info.peerId);
         this.initiateMediaCallTo(info.peerId, localStream);
       }
-    } else {
-      // 1-on-1: send call invitation to target peer
-      this.sendToUser(targetId, callPayload);
-
-      const targetInfo = this.connectedPeers.get(targetId);
-      if (targetInfo) {
-        this.initiateMediaCallTo(targetInfo.peerId, localStream);
+      for (const uid of participantUserIds) {
+        if (!uid || uid === this.currentUser.id) continue;
+        const candidatePeerId = `syncwave-${uid}`;
+        if (!dialedPeers.has(candidatePeerId)) {
+          this.initiateMediaCallTo(candidatePeerId, localStream);
+        }
       }
+    } else {
+      this.sendToUser(targetId, callPayload);
+      const targetInfo = this.connectedPeers.get(targetId);
+      this.initiateMediaCallTo(targetInfo ? targetInfo.peerId : `syncwave-${targetId}`, localStream);
     }
   }
 
@@ -743,18 +787,22 @@ export class PeerMeshManager {
     if (!this.peer || remotePeerId === this.selfPeerId) return;
 
     try {
-      console.log(`[PeerJS Call] Calling ${remotePeerId}...`);
       const mediaConn = this.peer.call(remotePeerId, stream);
+      if (!mediaConn) return;
+      const participantUserId = remotePeerId.startsWith('syncwave-')
+        ? remotePeerId.replace(/^syncwave-/, '').replace(/-\d{4}$/, '')
+        : remotePeerId;
       this.mediaConnections.set(remotePeerId, mediaConn);
+      this.tuneMediaConnectionQuality(mediaConn);
 
       mediaConn.on('stream', (remoteStream) => {
-        console.log(`[PeerJS Call] Outgoing call received remote stream from ${remotePeerId}`);
-        this.callbacks.onRemoteStream(remotePeerId, remoteStream);
-        this.monitorSpeaking(remotePeerId, remoteStream);
+        const freshStream = new MediaStream(remoteStream.getTracks());
+        this.callbacks.onRemoteStream(participantUserId, freshStream);
+        this.monitorSpeaking(participantUserId, freshStream);
       });
 
       mediaConn.on('close', () => {
-        this.callbacks.onRemoteStreamRemoved(remotePeerId);
+        this.callbacks.onRemoteStreamRemoved(participantUserId);
         this.mediaConnections.delete(remotePeerId);
       });
 
@@ -800,27 +848,72 @@ export class PeerMeshManager {
   }
 
   // Join group room call
-  public joinGroupRoomCall(callId: string, roomId: string, localStream: MediaStream) {
+  public joinGroupRoomCall(
+    callId: string,
+    roomId: string,
+    localStream: MediaStream,
+    existingParticipantIds: string[] = []
+  ) {
     this.setLocalStream(localStream);
 
     // Broadcast join event
     this.broadcastToDataChannels({
       type: 'call:participant_joined',
       callId,
+      roomId,
       participant: {
         userId: this.currentUser.id,
         name: this.currentUser.name,
         avatar: this.currentUser.avatar,
         isMuted: false,
-        isCameraOff: false,
+        isCameraOff: localStream.getVideoTracks().length === 0,
         isScreenSharing: false,
         joinedAt: Date.now(),
       },
     });
 
-    // Call all currently connected peers
+    const dialedPeers = new Set<string>();
     for (const [, info] of this.connectedPeers) {
+      dialedPeers.add(info.peerId);
       this.initiateMediaCallTo(info.peerId, localStream);
+    }
+
+    for (const uid of existingParticipantIds) {
+      if (!uid || uid === this.currentUser.id) continue;
+      const candidatePeerId = `syncwave-${uid}`;
+      if (!dialedPeers.has(candidatePeerId)) {
+        this.connectToPeer(candidatePeerId);
+        this.initiateMediaCallTo(candidatePeerId, localStream);
+      }
+    }
+  }
+
+  public broadcastCallParticipantStatus(
+    callId: string,
+    status: { isMuted?: boolean; isCameraOff?: boolean; isScreenSharing?: boolean }
+  ) {
+    this.broadcastToDataChannels({
+      type: 'call:participant_status',
+      callId,
+      userId: this.currentUser.id,
+      ...status,
+    });
+  }
+
+  public replaceVideoTrack(newTrack: MediaStreamTrack) {
+    for (const mediaConn of this.mediaConnections.values()) {
+      const pc = (mediaConn as any).peerConnection as RTCPeerConnection | undefined;
+      if (!pc) continue;
+      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+      if (sender) {
+        sender.replaceTrack(newTrack).catch(() => {});
+      } else if (this.localStream) {
+        try {
+          pc.addTrack(newTrack, this.localStream);
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 

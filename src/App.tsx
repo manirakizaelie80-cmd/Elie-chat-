@@ -27,7 +27,7 @@ import {
 import { enableNetwork } from 'firebase/firestore';
 import { db, subscribeQuotaStatus, QuotaStatus } from './firebase';
 import { PeerMeshManager } from './utils/peerMesh';
-import { getUserMediaSafe } from './utils/mediaFallback';
+import { getUserMediaSafe, buildMediaConstraints, acquireCameraTrack } from './utils/mediaFallback';
 import { saveUserRealtime, countOnlineUsers } from './utils/userSync';
 import { 
   subscribeUserContactsRealtime,
@@ -56,6 +56,9 @@ import {
   rejectCallSession,
   endCallSession,
   subscribeIncomingCalls,
+  updateCallParticipantMediaState,
+  attachCallAudioMonitor,
+  tunePeerConnectionQuality,
   ActiveWebRTCSession,
   CallConnectionState
 } from './utils/firebaseCallSignaling';
@@ -337,12 +340,15 @@ export default function App() {
   const [remoteStreams, setRemoteStreams] = useState<Map<string, MediaStream>>(new Map());
   const [speakingPeers, setSpeakingPeers] = useState<Record<string, boolean>>({});
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [mediaWarning, setMediaWarning] = useState<string | null>(null);
 
   // Media & WebRTC references
   const localStreamRef = useRef<MediaStream | null>(null);
   const [localStreamState, setLocalStreamState] = useState<MediaStream | null>(null);
   const activeWebRTCSessionRef = useRef<ActiveWebRTCSession | null>(null);
   const peerMeshRef = useRef<PeerMeshManager | null>(null);
+  const callRoleRef = useRef<'caller' | 'receiver' | null>(null);
+  const audioMonitorsRef = useRef<(() => void)[]>([]);
   const hasSeededRoomsRef = useRef(false);
   const currentCallRef = useRef<ActiveCall | null>(null);
   const incomingCallDataRef = useRef(incomingCallData);
@@ -475,6 +481,11 @@ export default function App() {
   // Clean up call media and session
   const endCallCleanup = useCallback(() => {
     stopRingtone();
+    audioMonitorsRef.current.forEach((stopMonitor) => stopMonitor());
+    audioMonitorsRef.current = [];
+    callRoleRef.current = null;
+    setMediaWarning(null);
+
     if (activeWebRTCSessionRef.current) {
       activeWebRTCSessionRef.current.cleanup();
       activeWebRTCSessionRef.current = null;
@@ -485,7 +496,14 @@ export default function App() {
       if (endingCall.isGroup && endingCall.targetId) {
         const room = roomsRef.current.find((r) => r.id === endingCall.targetId);
         if (room && room.activeCall?.callId === endingCall.callId) {
-          saveRoomRealtime({ ...room, activeCall: null }).catch(() => {});
+          const remaining = (room.activeCall.participants || []).filter((id) => id !== currentUserRef.current.id);
+          saveRoomRealtime({
+            ...room,
+            activeCall:
+              remaining.length > 0
+                ? { ...room.activeCall, participants: remaining }
+                : null,
+          }).catch(() => {});
         }
       }
       if (peerMeshRef.current) {
@@ -509,7 +527,82 @@ export default function App() {
   const currentUserRef = useRef<User>(currentUser);
   useEffect(() => {
     currentUserRef.current = currentUser;
+    peerMeshRef.current?.updateCurrentUser(currentUser);
   }, [currentUser]);
+
+  // Initialize PeerMesh for zero-Firestore-write typing indicators and multi-user group stage calls
+  useEffect(() => {
+    const mesh = new PeerMeshManager(currentUserRef.current, {
+      onSelfPeerId: (id) => {
+        setSelfPeerId(id);
+      },
+      onUserJoined: () => {},
+      onUserLeft: () => {},
+      onUsersSync: () => {},
+      onNewMessage: () => {},
+      onReactionUpdated: () => {},
+      onTyping: (userId, userName, targetId, isTyping) => {
+        setTypingUsers((prev) => {
+          const filtered = prev.filter((t) => !(t.userId === userId && t.targetId === targetId));
+          return isTyping ? [...filtered, { userId, userName, targetId }] : filtered;
+        });
+      },
+      onIncomingCall: () => {},
+      onCallAccepted: () => {},
+      onCallRejected: () => {},
+      onCallParticipantJoined: (callId, participant) => {
+        setCurrentCall((prev) => {
+          if (!prev || prev.callId !== callId) return prev;
+          if (prev.participants.some((p) => p.userId === participant.userId)) return prev;
+          return { ...prev, participants: [...prev.participants, participant] };
+        });
+      },
+      onCallParticipantLeft: (callId, userId) => {
+        setCurrentCall((prev) => {
+          if (!prev || prev.callId !== callId) return prev;
+          return {
+            ...prev,
+            participants: prev.participants.filter((p) => p.userId !== userId),
+          };
+        });
+      },
+      onCallParticipantStatus: (callId, userId, status) => {
+        setCurrentCall((prev) => {
+          if (!prev || prev.callId !== callId) return prev;
+          return {
+            ...prev,
+            participants: prev.participants.map((p) =>
+              p.userId === userId ? { ...p, ...status } : p
+            ),
+          };
+        });
+      },
+      onCallEnded: () => {},
+      onRemoteStream: (peerId, stream) => {
+        setRemoteStreams((prev) => new Map(prev).set(peerId, stream));
+        setCallConnectionState('connected');
+      },
+      onRemoteStreamRemoved: (peerId) => {
+        setRemoteStreams((prev) => {
+          const next = new Map(prev);
+          next.delete(peerId);
+          return next;
+        });
+      },
+      onPeerSpeaking: (peerId, isSpeaking) => {
+        setSpeakingPeers((prev) => ({ ...prev, [peerId]: isSpeaking }));
+      },
+      onRoomCreated: () => {},
+    });
+
+    peerMeshRef.current = mesh;
+    return () => {
+      mesh.destroy();
+      if (peerMeshRef.current === mesh) {
+        peerMeshRef.current = null;
+      }
+    };
+  }, [currentUser.id]);
 
   const lastUserInteractionRef = useRef<number>(Date.now());
   const lastPresenceSavedRef = useRef<number>(0);
@@ -1084,29 +1177,36 @@ export default function App() {
     };
   }, [currentUser.id]);
 
-  // Handle Starting a Call (Real WebRTC with Firestore Signaling)
+  // Handle Starting a Call (Real WebRTC with HD Audio & Video + Firestore Signaling)
   const handleStartCall = async (type: 'audio' | 'video', targetUser?: User, room?: Room) => {
     const isGroup = Boolean(room);
     const callId = `call-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const targetId = isGroup ? room!.id : (targetUser?.id || activeDirectUserId!);
 
     try {
-      const { stream } = await getUserMediaSafe(
-        {
-          audio: true,
-          video: type === 'video' ? { facingMode } : false,
-        },
+      const { stream, hasRealVideo, warningMessage } = await getUserMediaSafe(
+        buildMediaConstraints({ audio: true, video: type === 'video', facingMode }),
         currentUser.name
       );
 
       localStreamRef.current = stream;
       setLocalStreamState(stream);
-      setIsCameraOff(type === 'audio');
+      setMediaWarning(warningMessage || null);
+      const initialCameraOff = type === 'audio' || !hasRealVideo;
+      setIsCameraOff(initialCameraOff);
       setIsMuted(false);
       setCallConnectionState('connecting');
 
+      const stopLocalMonitor = attachCallAudioMonitor('local', stream, (pId, isSpk) => {
+        setSpeakingPeers((prev) => ({ ...prev, [pId]: isSpk }));
+      });
+      audioMonitorsRef.current.push(stopLocalMonitor);
+
       if (!isGroup && targetUser) {
+        callRoleRef.current = 'caller';
         playCallingRing();
+
+        let remoteMonitorStop: (() => void) | null = null;
 
         const session = await startOutgoingCall({
           callId,
@@ -1117,6 +1217,11 @@ export default function App() {
           localStream: stream,
           onRemoteStream: (remStream) => {
             setRemoteStreams((prev) => new Map(prev).set(targetUser.id, remStream));
+            if (remoteMonitorStop) remoteMonitorStop();
+            remoteMonitorStop = attachCallAudioMonitor(targetUser.id, remStream, (pId, isSpk) => {
+              setSpeakingPeers((prev) => ({ ...prev, [pId]: isSpk }));
+            });
+            audioMonitorsRef.current.push(remoteMonitorStop);
           },
           onCallStateChange: (status) => {
             if (status === 'accepted') {
@@ -1131,6 +1236,23 @@ export default function App() {
           onConnectionStateChange: (connState) => {
             setCallConnectionState(connState);
           },
+          onRemoteMediaStateChange: (state) => {
+            setCurrentCall((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.userId === targetUser.id
+                    ? {
+                        ...p,
+                        ...(typeof state.isMuted === 'boolean' ? { isMuted: state.isMuted } : {}),
+                        ...(typeof state.isCameraOff === 'boolean' ? { isCameraOff: state.isCameraOff } : {}),
+                      }
+                    : p
+                ),
+              };
+            });
+          },
           onCallEnded: () => {
             playCallEnded();
             endCallCleanup();
@@ -1139,8 +1261,16 @@ export default function App() {
 
         activeWebRTCSessionRef.current = session;
       } else {
+        callRoleRef.current = null;
         if (peerMeshRef.current) {
-          peerMeshRef.current.startCall(callId, type, targetId, isGroup, stream);
+          peerMeshRef.current.startCall(
+            callId,
+            type,
+            targetId,
+            isGroup,
+            stream,
+            room?.memberIds || []
+          );
         }
         if (isGroup && room) {
           saveRoomRealtime({
@@ -1171,7 +1301,7 @@ export default function App() {
             name: currentUser.name,
             avatar: currentUser.avatar,
             isMuted: false,
-            isCameraOff: type === 'audio',
+            isCameraOff: initialCameraOff,
             isScreenSharing: false,
             joinedAt: Date.now(),
           },
@@ -1205,27 +1335,39 @@ export default function App() {
     const { callId, callType, caller, isGroup } = incomingCallData;
 
     try {
-      const { stream } = await getUserMediaSafe(
-        {
-          audio: true,
-          video: callType === 'video' ? { facingMode } : false,
-        },
+      const { stream, hasRealVideo, warningMessage } = await getUserMediaSafe(
+        buildMediaConstraints({ audio: true, video: callType === 'video', facingMode }),
         currentUser.name
       );
 
       localStreamRef.current = stream;
       setLocalStreamState(stream);
-      setIsCameraOff(callType === 'audio');
+      setMediaWarning(warningMessage || null);
+      const initialCameraOff = callType === 'audio' || !hasRealVideo;
+      setIsCameraOff(initialCameraOff);
       setIsMuted(false);
       setCallConnectionState('connecting');
 
+      const stopLocalMonitor = attachCallAudioMonitor('local', stream, (pId, isSpk) => {
+        setSpeakingPeers((prev) => ({ ...prev, [pId]: isSpk }));
+      });
+      audioMonitorsRef.current.push(stopLocalMonitor);
+
       if (!isGroup) {
+        callRoleRef.current = 'receiver';
+        let remoteMonitorStop: (() => void) | null = null;
+
         const session = await answerIncomingCall({
           callId,
           answeringUser: currentUser,
           localStream: stream,
           onRemoteStream: (remStream) => {
             setRemoteStreams((prev) => new Map(prev).set(caller.id, remStream));
+            if (remoteMonitorStop) remoteMonitorStop();
+            remoteMonitorStop = attachCallAudioMonitor(caller.id, remStream, (pId, isSpk) => {
+              setSpeakingPeers((prev) => ({ ...prev, [pId]: isSpk }));
+            });
+            audioMonitorsRef.current.push(remoteMonitorStop);
           },
           onCallStateChange: (status) => {
             if (status === 'ended') {
@@ -1235,6 +1377,23 @@ export default function App() {
           },
           onConnectionStateChange: (connState) => {
             setCallConnectionState(connState);
+          },
+          onRemoteMediaStateChange: (state) => {
+            setCurrentCall((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.userId === caller.id
+                    ? {
+                        ...p,
+                        ...(typeof state.isMuted === 'boolean' ? { isMuted: state.isMuted } : {}),
+                        ...(typeof state.isCameraOff === 'boolean' ? { isCameraOff: state.isCameraOff } : {}),
+                      }
+                    : p
+                ),
+              };
+            });
           },
           onCallEnded: () => {
             playCallEnded();
@@ -1269,7 +1428,7 @@ export default function App() {
             name: currentUser.name,
             avatar: currentUser.avatar,
             isMuted: false,
-            isCameraOff: callType === 'audio',
+            isCameraOff: initialCameraOff,
             isScreenSharing: false,
             joinedAt: Date.now(),
           },
@@ -1297,23 +1456,52 @@ export default function App() {
   const handleJoinRoomCall = async (room: Room) => {
     const callId = room.activeCall?.callId || `call-${room.id}-${Date.now()}`;
     const callType = room.activeCall?.callType || 'video';
+    const existingParticipantIds = room.activeCall?.participants || [];
 
-    const { stream } = await getUserMediaSafe(
-      {
-        audio: true,
-        video: callType === 'video' ? { facingMode } : false,
-      },
+    const { stream, hasRealVideo, warningMessage } = await getUserMediaSafe(
+      buildMediaConstraints({ audio: true, video: callType === 'video', facingMode }),
       currentUser.name
     );
 
     localStreamRef.current = stream;
     setLocalStreamState(stream);
-    setIsCameraOff(callType === 'audio');
+    setMediaWarning(warningMessage || null);
+    const initialCameraOff = callType === 'audio' || !hasRealVideo;
+    setIsCameraOff(initialCameraOff);
     setIsMuted(false);
 
+    const stopLocalMonitor = attachCallAudioMonitor('local', stream, (pId, isSpk) => {
+      setSpeakingPeers((prev) => ({ ...prev, [pId]: isSpk }));
+    });
+    audioMonitorsRef.current.push(stopLocalMonitor);
+
     if (peerMeshRef.current) {
-      peerMeshRef.current.joinGroupRoomCall(callId, room.id, stream);
+      peerMeshRef.current.joinGroupRoomCall(callId, room.id, stream, existingParticipantIds);
     }
+
+    const updatedParticipantIds = Array.from(new Set([...existingParticipantIds, currentUser.id]));
+    saveRoomRealtime({
+      ...room,
+      activeCall: {
+        callId,
+        callType,
+        startedAt: room.activeCall?.startedAt || Date.now(),
+        participants: updatedParticipantIds,
+      },
+    }).catch(() => {});
+
+    const participantEntries = updatedParticipantIds.map((uid) => {
+      const matched = users.find((u) => u.id === uid);
+      return {
+        userId: uid,
+        name: uid === currentUser.id ? currentUser.name : matched?.name || 'Member',
+        avatar: uid === currentUser.id ? currentUser.avatar : matched?.avatar || '',
+        isMuted: false,
+        isCameraOff: uid === currentUser.id ? initialCameraOff : callType === 'audio',
+        isScreenSharing: false,
+        joinedAt: Date.now(),
+      };
+    });
 
     const callObj: ActiveCall = {
       callId,
@@ -1324,20 +1512,11 @@ export default function App() {
       initiatorName: room.name,
       initiatorAvatar: '',
       startedAt: Date.now(),
-      participants: [
-        {
-          userId: currentUser.id,
-          name: currentUser.name,
-          avatar: currentUser.avatar,
-          isMuted: false,
-          isCameraOff: callType === 'audio',
-          isScreenSharing: false,
-          joinedAt: Date.now(),
-        },
-      ],
+      participants: participantEntries,
     };
 
     setCurrentCall(callObj);
+    setCallConnectionState('connected');
     playCallConnected();
   };
 
@@ -1347,7 +1526,7 @@ export default function App() {
     endCallCleanup();
   };
 
-  // Toggle Microphone
+  // Toggle Microphone & sync state to remote peer
   const handleToggleMic = (muted: boolean) => {
     setIsMuted(muted);
     if (localStreamRef.current) {
@@ -1355,15 +1534,90 @@ export default function App() {
         track.enabled = !muted;
       });
     }
+    const call = currentCallRef.current;
+    if (call) {
+      if (!call.isGroup && callRoleRef.current) {
+        updateCallParticipantMediaState(call.callId, callRoleRef.current, { isMuted: muted });
+      } else {
+        peerMeshRef.current?.broadcastCallParticipantStatus(call.callId, { isMuted: muted });
+      }
+      setCurrentCall((prev) =>
+        prev
+          ? {
+              ...prev,
+              participants: prev.participants.map((p) =>
+                p.userId === currentUser.id ? { ...p, isMuted: muted } : p
+              ),
+            }
+          : prev
+      );
+    }
   };
 
-  // Toggle Video Camera
-  const handleToggleVideo = (cameraOff: boolean) => {
-    setIsCameraOff(cameraOff);
-    if (localStreamRef.current) {
-      localStreamRef.current.getVideoTracks().forEach((track) => {
-        track.enabled = !cameraOff;
+  // Toggle Video Camera (supports turning camera ON mid-call during voice calls!)
+  const handleToggleVideo = async (cameraOff: boolean) => {
+    let resolvedCameraOff = cameraOff;
+    const stream = localStreamRef.current;
+
+    if (!cameraOff && stream) {
+      const existingVideoTracks = stream.getVideoTracks().filter((t) => t.readyState === 'live');
+      if (existingVideoTracks.length > 0) {
+        existingVideoTracks.forEach((t) => {
+          t.enabled = true;
+        });
+      } else {
+        // Dynamically acquire HD camera when upgrading from voice-only to video
+        const newVideoTrack = await acquireCameraTrack(facingMode);
+        if (newVideoTrack) {
+          stream.addTrack(newVideoTrack);
+          setLocalStreamState(new MediaStream(stream.getTracks()));
+          setMediaWarning(null);
+
+          if (activeWebRTCSessionRef.current) {
+            const pc = activeWebRTCSessionRef.current.peerConnection;
+            const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+            if (sender) {
+              await sender.replaceTrack(newVideoTrack).catch(() => {});
+            } else {
+              pc.addTrack(newVideoTrack, stream);
+            }
+            tunePeerConnectionQuality(pc);
+          }
+          peerMeshRef.current?.replaceVideoTrack(newVideoTrack);
+        } else {
+          resolvedCameraOff = true;
+          setMediaWarning('Camera permission unavailable — staying on HD voice audio.');
+        }
+      }
+    } else if (stream) {
+      stream.getVideoTracks().forEach((track) => {
+        track.enabled = false;
       });
+    }
+
+    setIsCameraOff(resolvedCameraOff);
+
+    const call = currentCallRef.current;
+    if (call) {
+      if (!call.isGroup && callRoleRef.current) {
+        updateCallParticipantMediaState(call.callId, callRoleRef.current, {
+          isCameraOff: resolvedCameraOff,
+        });
+      } else {
+        peerMeshRef.current?.broadcastCallParticipantStatus(call.callId, {
+          isCameraOff: resolvedCameraOff,
+        });
+      }
+      setCurrentCall((prev) =>
+        prev
+          ? {
+              ...prev,
+              participants: prev.participants.map((p) =>
+                p.userId === currentUser.id ? { ...p, isCameraOff: resolvedCameraOff } : p
+              ),
+            }
+          : prev
+      );
     }
   };
 
@@ -1373,11 +1627,7 @@ export default function App() {
     setFacingMode(nextMode);
 
     try {
-      const newMedia = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { exact: nextMode } },
-      });
-      const newVideoTrack = newMedia.getVideoTracks()[0];
+      const newVideoTrack = await acquireCameraTrack(nextMode);
 
       if (localStreamRef.current && newVideoTrack) {
         const oldTrack = localStreamRef.current.getVideoTracks()[0];
@@ -1393,8 +1643,12 @@ export default function App() {
           const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
           if (sender) {
             sender.replaceTrack(newVideoTrack).catch(console.error);
+          } else {
+            pc.addTrack(newVideoTrack, localStreamRef.current);
           }
+          tunePeerConnectionQuality(pc);
         }
+        peerMeshRef.current?.replaceVideoTrack(newVideoTrack);
       }
     } catch (err) {
       console.warn('Could not flip camera to mode:', nextMode, err);
@@ -1403,8 +1657,38 @@ export default function App() {
 
   // Toggle Screen Sharing
   const handleToggleScreenShare = async (): Promise<boolean> => {
-    if (isScreenSharing) {
+    const restoreCameraAfterShare = async () => {
       setIsScreenSharing(false);
+      if (!localStreamRef.current) return;
+      const oldScreenTrack = localStreamRef.current.getVideoTracks()[0];
+      if (oldScreenTrack) {
+        localStreamRef.current.removeTrack(oldScreenTrack);
+        oldScreenTrack.stop();
+      }
+      if (!isCameraOff) {
+        const camTrack = await acquireCameraTrack(facingMode);
+        if (camTrack && localStreamRef.current) {
+          localStreamRef.current.addTrack(camTrack);
+          setLocalStreamState(new MediaStream(localStreamRef.current.getTracks()));
+          if (activeWebRTCSessionRef.current) {
+            const pc = activeWebRTCSessionRef.current.peerConnection;
+            const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+            if (sender) {
+              sender.replaceTrack(camTrack).catch(() => {});
+            } else {
+              pc.addTrack(camTrack, localStreamRef.current);
+            }
+            tunePeerConnectionQuality(pc);
+          }
+          peerMeshRef.current?.replaceVideoTrack(camTrack);
+          return;
+        }
+      }
+      setLocalStreamState(new MediaStream(localStreamRef.current.getTracks()));
+    };
+
+    if (isScreenSharing) {
+      await restoreCameraAfterShare();
       return false;
     } else {
       try {
@@ -1425,11 +1709,15 @@ export default function App() {
             const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
             if (sender) {
               sender.replaceTrack(screenTrack).catch(console.error);
+            } else {
+              pc.addTrack(screenTrack, localStreamRef.current);
             }
+            tunePeerConnectionQuality(pc);
           }
+          peerMeshRef.current?.replaceVideoTrack(screenTrack);
 
           screenTrack.onended = () => {
-            setIsScreenSharing(false);
+            restoreCameraAfterShare();
           };
           setIsScreenSharing(true);
           return true;
@@ -1962,6 +2250,8 @@ export default function App() {
           remoteStreams={remoteStreams}
           speakingPeers={speakingPeers}
           callConnectionState={callConnectionState}
+          facingMode={facingMode}
+          mediaWarning={mediaWarning}
           onEndCall={handleEndCall}
           onToggleMic={handleToggleMic}
           onToggleVideo={handleToggleVideo}

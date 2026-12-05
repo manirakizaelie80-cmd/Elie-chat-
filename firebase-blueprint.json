@@ -438,6 +438,35 @@
           "description": "Current call connection state",
           "enum": ["calling", "ringing", "accepted", "rejected", "busy", "ended"]
         },
+        "offer": {
+          "type": "object",
+          "description": "WebRTC SDP offer payload"
+        },
+        "answer": {
+          "type": "object",
+          "description": "WebRTC SDP answer payload"
+        },
+        "renegotiateBy": {
+          "type": "string",
+          "enum": ["caller", "receiver"],
+          "description": "Tracks which participant initiated a mid-call SDP renegotiation"
+        },
+        "callerMuted": {
+          "type": "boolean",
+          "description": "Whether the caller has muted their microphone"
+        },
+        "callerCameraOff": {
+          "type": "boolean",
+          "description": "Whether the caller has turned off their camera"
+        },
+        "receiverMuted": {
+          "type": "boolean",
+          "description": "Whether the receiver has muted their microphone"
+        },
+        "receiverCameraOff": {
+          "type": "boolean",
+          "description": "Whether the receiver has turned off their camera"
+        },
         "createdAt": {
           "type": "number",
           "description": "Timestamp when call initiated"

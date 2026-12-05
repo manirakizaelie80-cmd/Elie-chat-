@@ -40,6 +40,8 @@ interface ActiveCallModalProps {
   isMuted: boolean;
   isCameraOff: boolean;
   localStream?: MediaStream | null;
+  facingMode?: 'user' | 'environment';
+  mediaWarning?: string | null;
   onSwitchCamera?: () => void;
   // in-call chat
   inCallMessages: Message[];
@@ -61,6 +63,8 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   isMuted,
   isCameraOff,
   localStream,
+  facingMode = 'user',
+  mediaWarning,
   onSwitchCamera,
   inCallMessages,
   onSendInCallMessage,
@@ -77,6 +81,16 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const remoteAudioRefs = useRef<Map<string, HTMLAudioElement>>(new Map());
+
+  // Helper to check if a remote stream actually carries live unmuted video frames
+  const hasActiveRemoteVideo = (peer: CallParticipant): boolean => {
+    const stream = remoteStreams.get(peer.userId);
+    if (!stream) return !peer.isCameraOff;
+    const videoTracks = stream.getVideoTracks();
+    if (videoTracks.length === 0) return false;
+    return videoTracks.some((t) => t.readyState === 'live' && t.enabled) && !peer.isCameraOff;
+  };
 
   // Call duration counter
   useEffect(() => {
@@ -98,30 +112,46 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
     if (localVideoRef.current) {
       const activeStream = localStream || (webrtcManager ? webrtcManager.getLocalStream() : null);
       if (activeStream) {
-        localVideoRef.current.srcObject = activeStream;
+        if (localVideoRef.current.srcObject !== activeStream) {
+          localVideoRef.current.srcObject = activeStream;
+        }
         localVideoRef.current.play().catch(() => {});
       }
     }
-  }, [localStream, webrtcManager, isCameraOff, isScreenSharing, layoutMode]);
+  }, [localStream, webrtcManager, isCameraOff, isScreenSharing, layoutMode, isMinimized]);
 
-  // Attach remote streams whenever remoteStreams map updates & safely invoke play() for mobile browsers
+  // Attach dedicated audio-only streams to persistent <audio> tags for reliable crystal-clear sound
   useEffect(() => {
     remoteStreams.forEach((stream, peerId) => {
+      const audioEl = remoteAudioRefs.current.get(peerId);
+      if (audioEl) {
+        const audioTracks = stream.getAudioTracks();
+        if (audioTracks.length > 0) {
+          const audioStream = new MediaStream(audioTracks);
+          audioEl.srcObject = audioStream;
+          audioEl.muted = false;
+          audioEl.volume = 1.0;
+          audioEl.play().catch(() => {
+            setNeedsAudioUnlock(true);
+          });
+        }
+      }
+
       const videoEl = remoteVideoRefs.current.get(peerId);
       if (videoEl) {
         if (videoEl.srcObject !== stream) {
           videoEl.srcObject = stream;
         }
-        videoEl.play().catch(() => {
-          setNeedsAudioUnlock(true);
-        });
+        videoEl.muted = true; // Dedicated <audio> element plays voice cleanly without echo
+        videoEl.play().catch(() => {});
       }
     });
-  }, [remoteStreams, call.participants, layoutMode]);
+  }, [remoteStreams, call.participants, layoutMode, isMinimized]);
 
   const handleUnlockMobileAudio = () => {
-    remoteVideoRefs.current.forEach((el) => {
+    remoteAudioRefs.current.forEach((el) => {
       el.muted = false;
+      el.volume = 1.0;
       el.play().catch(() => {});
     });
     setNeedsAudioUnlock(false);
@@ -148,40 +178,79 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
   const allParticipants = call.participants;
   const remoteParticipants = allParticipants.filter((p) => p.userId !== currentUser.id);
 
-  // If minimized, display floating dock pill
+  // Persistent hidden <audio> elements (always rendered even when call is minimized so sound NEVER drops)
+  const persistentAudioElements = (
+    <div className="sr-only" aria-hidden="true">
+      {Array.from(remoteStreams.entries()).map(([peerId, stream]) => (
+        <audio
+          key={`audio-${peerId}`}
+          ref={(el) => {
+            if (el) {
+              remoteAudioRefs.current.set(peerId, el);
+              const audioTracks = stream.getAudioTracks();
+              if (audioTracks.length > 0) {
+                el.srcObject = new MediaStream(audioTracks);
+                el.muted = false;
+                el.volume = 1.0;
+                el.play().catch(() => setNeedsAudioUnlock(true));
+              }
+            } else {
+              remoteAudioRefs.current.delete(peerId);
+            }
+          }}
+          autoPlay
+          playsInline
+        />
+      ))}
+    </div>
+  );
+
+  // If minimized, display floating dock pill while keeping persistent audio active
   if (isMinimized) {
     return (
-      <div className="fixed bottom-5 right-5 z-50 bg-slate-900 border border-slate-700 rounded-xl p-3 shadow-2xl flex items-center gap-3">
-        <div className="flex items-center gap-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-          <span className="text-xs font-semibold text-white">
-            {call.isGroup ? 'Group Stage Call' : `Call: ${call.initiatorName}`}
-          </span>
-          <span className="text-xs text-slate-400 tabular-nums">{formatTime(duration)}</span>
+      <>
+        {persistentAudioElements}
+        <div className="fixed bottom-5 right-5 z-50 bg-slate-900 border border-slate-700 rounded-xl p-3 shadow-2xl flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="text-xs font-semibold text-white">
+              {call.isGroup ? 'Group Stage Call' : `Call: ${remoteParticipants[0]?.name || call.initiatorName}`}
+            </span>
+            <span className="text-xs text-slate-400 tabular-nums">{formatTime(duration)}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {needsAudioUnlock && (
+              <button
+                type="button"
+                onClick={handleUnlockMobileAudio}
+                className="px-2 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg text-[11px] font-bold"
+              >
+                Enable Audio
+              </button>
+            )}
+            <button
+              onClick={() => onToggleMic(!isMuted)}
+              className={`p-2 rounded-lg text-xs ${
+                isMuted ? 'bg-red-600/20 text-red-400' : 'bg-slate-800 text-slate-200'
+              }`}
+            >
+              {isMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              onClick={() => setIsMinimized(false)}
+              className="p-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-medium"
+            >
+              Expand
+            </button>
+            <button
+              onClick={onEndCall}
+              className="p-2 bg-red-600 hover:bg-red-500 text-white rounded-lg text-xs"
+            >
+              <PhoneOff className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-1.5">
-          <button
-            onClick={() => onToggleMic(!isMuted)}
-            className={`p-2 rounded-lg text-xs ${
-              isMuted ? 'bg-red-600/20 text-red-400' : 'bg-slate-800 text-slate-200'
-            }`}
-          >
-            {isMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-          </button>
-          <button
-            onClick={() => setIsMinimized(false)}
-            className="p-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-medium"
-          >
-            Expand
-          </button>
-          <button
-            onClick={onEndCall}
-            className="p-2 bg-red-600 hover:bg-red-500 text-white rounded-lg text-xs"
-          >
-            <PhoneOff className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      </div>
+      </>
     );
   }
 
@@ -195,6 +264,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
       ref={containerRef}
       className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex flex-col justify-between overflow-hidden"
     >
+      {persistentAudioElements}
       {/* Top Header Bar */}
       <div className="h-14 border-b border-slate-800/80 px-4 md:px-6 flex items-center justify-between bg-slate-950/80 shrink-0">
         <div className="flex items-center gap-3">
@@ -301,7 +371,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
         <div className="bg-amber-950/90 border-b border-amber-500/40 px-4 py-2 flex items-center justify-center gap-3 shrink-0">
           <Volume2 className="w-4 h-4 text-amber-400 animate-pulse" />
           <span className="text-xs text-amber-200 font-medium">
-            Your mobile browser paused call audio.
+            Tap below to enable speaker audio for this call.
           </span>
           <button
             type="button"
@@ -310,6 +380,13 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
           >
             Tap to Enable Call Audio
           </button>
+        </div>
+      )}
+
+      {/* Optional Media Fallback Notice (e.g. audio-only recovery when camera unavailable) */}
+      {mediaWarning && (
+        <div className="bg-slate-900/95 border-b border-slate-800 px-4 py-1.5 text-center text-[11px] text-slate-300 shrink-0">
+          {mediaWarning}
         </div>
       )}
 
@@ -344,7 +421,9 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
                   autoPlay
                   playsInline
                   muted
-                  className={`w-full h-full object-cover ${isCameraOff && !isScreenSharing ? 'hidden' : 'block'}`}
+                  className={`w-full h-full object-cover ${
+                    !isScreenSharing && facingMode === 'user' ? 'scale-x-[-1]' : ''
+                  } ${isCameraOff && !isScreenSharing ? 'hidden' : 'block'}`}
                 />
 
                 {/* Avatar Fallback if camera is off */}
@@ -389,7 +468,8 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
               {/* Remote Participants Cards */}
               {remoteParticipants.map((peer) => {
                 const isPeerSpeaking = Boolean(speakingPeers[peer.userId]);
-                const isPeerCameraOff = peer.isCameraOff;
+                const isPeerVideoVisible = hasActiveRemoteVideo(peer);
+                const isPeerCameraOff = !isPeerVideoVisible;
 
                 return (
                   <div
@@ -406,7 +486,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
                         : 'border-slate-800 hover:border-slate-700'
                     }`}
                   >
-                    {/* Remote Video/Audio Stream Element — NEVER use display:none (hidden) so mobile browsers keep playing audio */}
+                    {/* Remote Video Element (muted because persistent <audio> handles crystal-clear voice playback) */}
                     <video
                       ref={(el) => {
                         if (el) {
@@ -414,7 +494,8 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
                           const stream = remoteStreams.get(peer.userId);
                           if (stream && el.srcObject !== stream) {
                             el.srcObject = stream;
-                            el.play().catch(() => setNeedsAudioUnlock(true));
+                            el.muted = true;
+                            el.play().catch(() => {});
                           }
                         } else {
                           remoteVideoRefs.current.delete(peer.userId);
@@ -422,6 +503,7 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
                       }}
                       autoPlay
                       playsInline
+                      muted
                       className={
                         isPeerCameraOff
                           ? 'absolute w-px h-px opacity-0 pointer-events-none'
@@ -507,19 +589,21 @@ export const ActiveCallModal: React.FC<ActiveCallModalProps> = ({
                           const stream = remoteStreams.get(activeSpotlight.userId);
                           if (stream && el.srcObject !== stream) {
                             el.srcObject = stream;
-                            el.play().catch(() => setNeedsAudioUnlock(true));
+                            el.muted = true;
+                            el.play().catch(() => {});
                           }
                         }
                       }}
                       autoPlay
                       playsInline
+                      muted
                       className={
-                        activeSpotlight?.isCameraOff
+                        activeSpotlight && !hasActiveRemoteVideo(activeSpotlight)
                           ? 'absolute w-px h-px opacity-0 pointer-events-none'
                           : 'w-full h-full object-cover'
                       }
                     />
-                    {activeSpotlight?.isCameraOff && (
+                    {activeSpotlight && !hasActiveRemoteVideo(activeSpotlight) && (
                       <div className="flex flex-col items-center justify-center gap-3">
                         <div className="w-24 h-24 rounded-full bg-slate-700 text-white flex items-center justify-center text-3xl font-bold">
                           {activeSpotlight.name[0] || 'P'}

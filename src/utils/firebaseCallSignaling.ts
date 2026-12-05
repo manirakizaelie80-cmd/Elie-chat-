@@ -35,6 +35,11 @@ export interface ActiveWebRTCSession {
   cleanup: () => void;
 }
 
+export interface RemoteMediaStateUpdate {
+  isMuted?: boolean;
+  isCameraOff?: boolean;
+}
+
 function createConfiguredPeerConnection(): RTCPeerConnection {
   return new RTCPeerConnection({
     iceServers: ICE_SERVERS,
@@ -42,6 +47,111 @@ function createConfiguredPeerConnection(): RTCPeerConnection {
     bundlePolicy: 'max-bundle',
     rtcpMuxPolicy: 'require',
   });
+}
+
+/**
+ * Optimizes WebRTC RTCRtpSender parameters for crisp 720p video and crystal-clear Opus voice audio
+ */
+export async function tunePeerConnectionQuality(pc: RTCPeerConnection): Promise<void> {
+  if (pc.signalingState === 'closed') return;
+  try {
+    const senders = pc.getSenders();
+    for (const sender of senders) {
+      if (!sender.track) continue;
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+
+      if (sender.track.kind === 'video') {
+        params.degradationPreference = 'balanced';
+        params.encodings[0] = {
+          ...params.encodings[0],
+          maxBitrate: 1_500_000, // 1.5 Mbps crisp HD 720p
+          maxFramerate: 30,
+        };
+      } else if (sender.track.kind === 'audio') {
+        params.encodings[0] = {
+          ...params.encodings[0],
+          maxBitrate: 64_000, // 64 kbps clear fullband Opus speech
+        };
+      }
+
+      await sender.setParameters(params).catch(() => {});
+    }
+  } catch {
+    // Some browsers disallow tuning before negotiation; safely ignored
+  }
+}
+
+/**
+ * Lightweight AudioContext volume monitor for active speaking indicators on local & remote streams
+ */
+let sharedMonitorAudioCtx: AudioContext | null = null;
+
+export function attachCallAudioMonitor(
+  peerId: string,
+  stream: MediaStream,
+  onSpeakingChange: (peerId: string, isSpeaking: boolean) => void
+): () => void {
+  try {
+    const audioTracks = stream.getAudioTracks();
+    if (audioTracks.length === 0) return () => {};
+
+    const AudioContextClass =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) return () => {};
+
+    if (!sharedMonitorAudioCtx || sharedMonitorAudioCtx.state === 'closed') {
+      sharedMonitorAudioCtx = new AudioContextClass();
+    }
+    if (sharedMonitorAudioCtx.state === 'suspended') {
+      sharedMonitorAudioCtx.resume().catch(() => {});
+    }
+
+    const audioOnlyStream = new MediaStream(audioTracks);
+    const source = sharedMonitorAudioCtx.createMediaStreamSource(audioOnlyStream);
+    const analyser = sharedMonitorAudioCtx.createAnalyser();
+    analyser.fftSize = 64;
+    analyser.smoothingTimeConstant = 0.5;
+    source.connect(analyser);
+
+    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+    let wasSpeaking = false;
+
+    const intervalId = setInterval(() => {
+      if (sharedMonitorAudioCtx?.state === 'suspended') {
+        sharedMonitorAudioCtx.resume().catch(() => {});
+      }
+      analyser.getByteFrequencyData(dataArray);
+      let sum = 0;
+      for (let i = 0; i < dataArray.length; i++) {
+        sum += dataArray[i];
+      }
+      const avg = sum / dataArray.length;
+      const isSpeaking = avg > 14;
+      if (isSpeaking !== wasSpeaking) {
+        wasSpeaking = isSpeaking;
+        onSpeakingChange(peerId, isSpeaking);
+      }
+    }, 160);
+
+    return () => {
+      clearInterval(intervalId);
+      try {
+        source.disconnect();
+        analyser.disconnect();
+      } catch {
+        // ignore
+      }
+      if (wasSpeaking) {
+        onSpeakingChange(peerId, false);
+      }
+    };
+  } catch {
+    return () => {};
+  }
 }
 
 function attachRemoteTrackHandler(
@@ -62,7 +172,18 @@ function attachRemoteTrackHandler(
         remoteStream.addTrack(event.track);
       }
     }
-    // Always emit a fresh MediaStream wrapper so React video/audio elements re-bind new tracks
+
+    if (event.track) {
+      event.track.onunmute = () => {
+        onRemoteStream(new MediaStream(remoteStream.getTracks()));
+      };
+      event.track.onended = () => {
+        remoteStream.removeTrack(event.track);
+        onRemoteStream(new MediaStream(remoteStream.getTracks()));
+      };
+    }
+
+    // Always emit a fresh MediaStream wrapper so React audio/video elements re-bind new tracks
     onRemoteStream(new MediaStream(remoteStream.getTracks()));
   };
 }
@@ -97,6 +218,7 @@ function attachConnectionRecovery(
         clearTimeout(restartTimer);
         restartTimer = null;
       }
+      tunePeerConnectionQuality(pc);
       notify('connected');
     } else if (conn === 'failed' || ice === 'failed') {
       notify('reconnecting');
@@ -158,7 +280,6 @@ export function subscribeIncomingCalls(
           if (change.type === 'added') {
             const data = change.doc.data();
             const createdAt = typeof data.createdAt === 'number' ? data.createdAt : 0;
-            // Ignore stale calls initiated more than 60 seconds ago
             if (Date.now() - createdAt < 60000) {
               onIncomingCall({
                 id: data.id || change.doc.id,
@@ -201,6 +322,7 @@ export async function startOutgoingCall(params: {
   onRemoteStream: (stream: MediaStream) => void;
   onCallStateChange: (status: CallSession['status']) => void;
   onConnectionStateChange?: (state: CallConnectionState) => void;
+  onRemoteMediaStateChange?: (state: RemoteMediaStateUpdate) => void;
   onCallEnded: () => void;
 }): Promise<ActiveWebRTCSession> {
   const {
@@ -213,6 +335,7 @@ export async function startOutgoingCall(params: {
     onRemoteStream,
     onCallStateChange,
     onConnectionStateChange,
+    onRemoteMediaStateChange,
     onCallEnded,
   } = params;
 
@@ -224,6 +347,7 @@ export async function startOutgoingCall(params: {
   localStream.getTracks().forEach((track) => {
     pc.addTrack(track, localStream);
   });
+  tunePeerConnectionQuality(pc);
 
   attachRemoteTrackHandler(pc, remoteStream, onRemoteStream);
   const cleanupRecovery = attachConnectionRecovery(pc, onConnectionStateChange);
@@ -267,9 +391,14 @@ export async function startOutgoingCall(params: {
 
   const offerDescription = await pc.createOffer({
     offerToReceiveAudio: true,
-    offerToReceiveVideo: type === 'video',
+    offerToReceiveVideo: true,
   });
   await pc.setLocalDescription(offerDescription);
+
+  let lastOfferSdp = offerDescription.sdp || '';
+  let lastAnswerSdp = '';
+  let hasSetRemoteAnswer = false;
+  let isCleanedUp = false;
 
   const callData: Record<string, any> = {
     id: callId,
@@ -280,6 +409,8 @@ export async function startOutgoingCall(params: {
     isGroup,
     type,
     status: 'calling',
+    callerMuted: false,
+    callerCameraOff: type === 'audio' || localStream.getVideoTracks().length === 0,
     offer: {
       type: offerDescription.type,
       sdp: offerDescription.sdp,
@@ -289,21 +420,26 @@ export async function startOutgoingCall(params: {
 
   await setDoc(callDocRef, callData);
 
-  let hasSetRemoteAnswer = false;
-  let lastAnswerSdp = '';
-  let isCleanedUp = false;
-
+  // Bidirectional mid-call renegotiation (ICE restart or turning on video during an audio call)
   pc.onnegotiationneeded = async () => {
     if (!hasSetRemoteAnswer || isCleanedUp || pc.signalingState !== 'stable') return;
     try {
-      const restartOffer = await pc.createOffer({ iceRestart: true });
+      const restartOffer = await pc.createOffer({
+        iceRestart: pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected',
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true,
+      });
+      if (pc.signalingState !== 'stable') return;
       await pc.setLocalDescription(restartOffer);
+      lastOfferSdp = restartOffer.sdp || '';
       await updateDoc(callDocRef, {
+        renegotiateBy: 'caller',
         offer: {
           type: restartOffer.type,
           sdp: restartOffer.sdp,
         },
       });
+      tunePeerConnectionQuality(pc);
     } catch {
       // ignore transient renegotiation error
     }
@@ -314,6 +450,13 @@ export async function startOutgoingCall(params: {
     const data = snapshot.data();
     if (!data) return;
 
+    if (typeof data.receiverMuted === 'boolean' || typeof data.receiverCameraOff === 'boolean') {
+      onRemoteMediaStateChange?.({
+        isMuted: data.receiverMuted,
+        isCameraOff: data.receiverCameraOff,
+      });
+    }
+
     if (data.status === 'accepted' && data.answer?.sdp && data.answer.sdp !== lastAnswerSdp) {
       const isInitialAnswer = !hasSetRemoteAnswer;
       hasSetRemoteAnswer = true;
@@ -323,9 +466,35 @@ export async function startOutgoingCall(params: {
         await pc.setRemoteDescription(answerDescription).catch(() => {});
         remoteDescriptionReady = true;
         await flushPendingCandidates();
+        tunePeerConnectionQuality(pc);
         if (isInitialAnswer) {
           onCallStateChange('accepted');
         }
+      }
+    } else if (
+      data.status === 'accepted' &&
+      data.renegotiateBy === 'receiver' &&
+      data.offer?.sdp &&
+      data.offer.sdp !== lastOfferSdp &&
+      pc.signalingState !== 'closed'
+    ) {
+      lastOfferSdp = data.offer.sdp;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+        remoteDescriptionReady = true;
+        await flushPendingCandidates();
+        const ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        lastAnswerSdp = ans.sdp || '';
+        await updateDoc(callDocRef, {
+          answer: {
+            type: ans.type,
+            sdp: ans.sdp,
+          },
+        });
+        tunePeerConnectionQuality(pc);
+      } catch {
+        // ignore transient renegotiation error
       }
     } else if (data.status === 'rejected') {
       onCallStateChange('rejected');
@@ -382,6 +551,7 @@ export async function answerIncomingCall(params: {
   onRemoteStream: (stream: MediaStream) => void;
   onCallStateChange: (status: CallSession['status']) => void;
   onConnectionStateChange?: (state: CallConnectionState) => void;
+  onRemoteMediaStateChange?: (state: RemoteMediaStateUpdate) => void;
   onCallEnded: () => void;
 }): Promise<ActiveWebRTCSession> {
   const {
@@ -390,6 +560,7 @@ export async function answerIncomingCall(params: {
     onRemoteStream,
     onCallStateChange,
     onConnectionStateChange,
+    onRemoteMediaStateChange,
     onCallEnded,
   } = params;
 
@@ -401,6 +572,7 @@ export async function answerIncomingCall(params: {
   localStream.getTracks().forEach((track) => {
     pc.addTrack(track, localStream);
   });
+  tunePeerConnectionQuality(pc);
 
   attachRemoteTrackHandler(pc, remoteStream, onRemoteStream);
   const cleanupRecovery = attachConnectionRecovery(pc, onConnectionStateChange);
@@ -451,6 +623,13 @@ export async function answerIncomingCall(params: {
     throw new Error('Call session or SDP offer not found');
   }
 
+  if (typeof callData.callerMuted === 'boolean' || typeof callData.callerCameraOff === 'boolean') {
+    onRemoteMediaStateChange?.({
+      isMuted: callData.callerMuted,
+      isCameraOff: callData.callerCameraOff,
+    });
+  }
+
   await pc.setRemoteDescription(new RTCSessionDescription(callData.offer));
   remoteDescriptionReady = true;
   await flushPendingCandidates();
@@ -458,8 +637,14 @@ export async function answerIncomingCall(params: {
   const answerDescription = await pc.createAnswer();
   await pc.setLocalDescription(answerDescription);
 
+  let lastOfferSdp = callData.offer.sdp || '';
+  let lastAnswerSdp = answerDescription.sdp || '';
+  let isCleanedUp = false;
+
   await updateDoc(callDocRef, {
     status: 'accepted',
+    receiverMuted: false,
+    receiverCameraOff: callData.type === 'audio' || localStream.getVideoTracks().length === 0,
     answer: {
       type: answerDescription.type,
       sdp: answerDescription.sdp,
@@ -468,8 +653,28 @@ export async function answerIncomingCall(params: {
 
   onCallStateChange('accepted');
 
-  let isCleanedUp = false;
-  let lastOfferSdp = callData.offer.sdp || '';
+  pc.onnegotiationneeded = async () => {
+    if (isCleanedUp || pc.signalingState !== 'stable') return;
+    try {
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true,
+      });
+      if (pc.signalingState !== 'stable') return;
+      await pc.setLocalDescription(offer);
+      lastOfferSdp = offer.sdp || '';
+      await updateDoc(callDocRef, {
+        renegotiateBy: 'receiver',
+        offer: {
+          type: offer.type,
+          sdp: offer.sdp,
+        },
+      });
+      tunePeerConnectionQuality(pc);
+    } catch {
+      // ignore transient renegotiation error
+    }
+  };
 
   const unsubscribeCandidates = onSnapshot(callerCandidatesCol, (snapshot) => {
     if (isCleanedUp) return;
@@ -497,8 +702,20 @@ export async function answerIncomingCall(params: {
       return;
     }
 
-    // Handle ICE-restart offer updates if caller switches mobile/Wi-Fi networks
-    if (data.offer?.sdp && data.offer.sdp !== lastOfferSdp && pc.signalingState !== 'closed') {
+    if (typeof data.callerMuted === 'boolean' || typeof data.callerCameraOff === 'boolean') {
+      onRemoteMediaStateChange?.({
+        isMuted: data.callerMuted,
+        isCameraOff: data.callerCameraOff,
+      });
+    }
+
+    // Handle ICE-restart or mid-call video upgrade offer updates from caller
+    if (
+      data.renegotiateBy !== 'receiver' &&
+      data.offer?.sdp &&
+      data.offer.sdp !== lastOfferSdp &&
+      pc.signalingState !== 'closed'
+    ) {
       lastOfferSdp = data.offer.sdp;
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
@@ -506,15 +723,28 @@ export async function answerIncomingCall(params: {
         await flushPendingCandidates();
         const restartAnswer = await pc.createAnswer();
         await pc.setLocalDescription(restartAnswer);
+        lastAnswerSdp = restartAnswer.sdp || '';
         await updateDoc(callDocRef, {
           answer: {
             type: restartAnswer.type,
             sdp: restartAnswer.sdp,
           },
         });
+        tunePeerConnectionQuality(pc);
       } catch {
         // ignore transient renegotiation error
       }
+    } else if (
+      data.renegotiateBy === 'receiver' &&
+      data.answer?.sdp &&
+      data.answer.sdp !== lastAnswerSdp &&
+      pc.signalingState === 'have-local-offer'
+    ) {
+      lastAnswerSdp = data.answer.sdp;
+      await pc.setRemoteDescription(new RTCSessionDescription(data.answer)).catch(() => {});
+      remoteDescriptionReady = true;
+      await flushPendingCandidates();
+      tunePeerConnectionQuality(pc);
     }
   });
 
@@ -526,6 +756,7 @@ export async function answerIncomingCall(params: {
     cleanupRecovery();
     pc.ontrack = null;
     pc.onicecandidate = null;
+    pc.onnegotiationneeded = null;
     if (pc.signalingState !== 'closed') {
       pc.close();
     }
@@ -536,6 +767,27 @@ export async function answerIncomingCall(params: {
     peerConnection: pc,
     cleanup,
   };
+}
+
+export async function updateCallParticipantMediaState(
+  callId: string,
+  role: 'caller' | 'receiver',
+  state: { isMuted?: boolean; isCameraOff?: boolean }
+): Promise<void> {
+  const callDocRef = doc(db, 'calls', callId);
+  const updates: Record<string, boolean> = {};
+  if (typeof state.isMuted === 'boolean') {
+    updates[role === 'caller' ? 'callerMuted' : 'receiverMuted'] = state.isMuted;
+  }
+  if (typeof state.isCameraOff === 'boolean') {
+    updates[role === 'caller' ? 'callerCameraOff' : 'receiverCameraOff'] = state.isCameraOff;
+  }
+  if (Object.keys(updates).length === 0) return;
+  try {
+    await updateDoc(callDocRef, updates);
+  } catch {
+    // ignore if call already closed
+  }
 }
 
 export async function rejectCallSession(callId: string): Promise<void> {

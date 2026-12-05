@@ -24,7 +24,8 @@ import {
   InAppNotification,
   ContactRequest
 } from './types';
-import { subscribeQuotaStatus, QuotaStatus } from './firebase';
+import { enableNetwork } from 'firebase/firestore';
+import { db, subscribeQuotaStatus, QuotaStatus } from './firebase';
 import { PeerMeshManager } from './utils/peerMesh';
 import { getUserMediaSafe } from './utils/mediaFallback';
 import { saveUserRealtime, countOnlineUsers } from './utils/userSync';
@@ -55,7 +56,8 @@ import {
   rejectCallSession,
   endCallSession,
   subscribeIncomingCalls,
-  ActiveWebRTCSession
+  ActiveWebRTCSession,
+  CallConnectionState
 } from './utils/firebaseCallSignaling';
 import { 
   subscribeUserInvitations, 
@@ -67,6 +69,12 @@ import {
 } from './utils/groupWorkflow';
 import { subscribeUserNotifications } from './utils/notificationSync';
 import { subscribeAuthState } from './utils/auth';
+import {
+  getNotificationPermission,
+  registerNotificationServiceWorker,
+  requestMobileNotificationPermission,
+  showDeviceNotification
+} from './utils/mobileNotifications';
 import { 
   playCallingRing, 
   playCallConnected, 
@@ -254,7 +262,9 @@ export default function App() {
   }, [currentUser]);
 
   // App State
-  const [isConnected, setIsConnected] = useState(true);
+  const [isConnected, setIsConnected] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [selfPeerId, setSelfPeerId] = useState<string>('');
   const [users, setUsers] = useState<User[]>(() => [currentUser]);
   const [rooms, setRooms] = useState<Room[]>(DEFAULT_ROOMS);
@@ -264,6 +274,16 @@ export default function App() {
   const [messagePageSize, setMessagePageSize] = useState<number>(30);
   const [isLoadingEarlierMessages, setIsLoadingEarlierMessages] = useState<boolean>(false);
   const [quotaStatus, setQuotaStatus] = useState<QuotaStatus>({ isQuotaExhausted: false, message: '' });
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    getNotificationPermission()
+  );
+  const [reconnectSummary, setReconnectSummary] = useState<{
+    unreadMessagesCount: number;
+    pendingContactRequestsCount: number;
+    pendingInvitationsCount: number;
+    firstUnreadTarget?: { id: string; isGroup: boolean; label: string };
+    firstContactRequestSender?: string;
+  } | null>(null);
 
   // Live Real-Time Timestamp & Presence Ticker (every 2.5s)
   const [liveNow, setLiveNow] = useState(() => Date.now());
@@ -310,6 +330,7 @@ export default function App() {
 
   // Active Call State
   const [currentCall, setCurrentCall] = useState<ActiveCall | null>(null);
+  const [callConnectionState, setCallConnectionState] = useState<CallConnectionState>('connecting');
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOff, setIsCameraOff] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -323,6 +344,46 @@ export default function App() {
   const activeWebRTCSessionRef = useRef<ActiveWebRTCSession | null>(null);
   const peerMeshRef = useRef<PeerMeshManager | null>(null);
   const hasSeededRoomsRef = useRef(false);
+  const currentCallRef = useRef<ActiveCall | null>(null);
+  const incomingCallDataRef = useRef(incomingCallData);
+  const roomsRef = useRef<Room[]>(rooms);
+  const unreadCountsRef = useRef<Record<string, number>>(unreadCounts);
+  const incomingContactRequestsRef = useRef<ContactRequest[]>(incomingContactRequests);
+  const pendingInvitationsRef = useRef<GroupInvitation[]>(pendingInvitations);
+  const activeDirectUserIdRef = useRef<string | null>(activeDirectUserId);
+  const activeRoomIdRef = useRef<string | null>(activeRoomId);
+
+  useEffect(() => {
+    activeDirectUserIdRef.current = activeDirectUserId;
+  }, [activeDirectUserId]);
+
+  useEffect(() => {
+    activeRoomIdRef.current = activeRoomId;
+  }, [activeRoomId]);
+
+  useEffect(() => {
+    currentCallRef.current = currentCall;
+  }, [currentCall]);
+
+  useEffect(() => {
+    incomingCallDataRef.current = incomingCallData;
+  }, [incomingCallData]);
+
+  useEffect(() => {
+    roomsRef.current = rooms;
+  }, [rooms]);
+
+  useEffect(() => {
+    unreadCountsRef.current = unreadCounts;
+  }, [unreadCounts]);
+
+  useEffect(() => {
+    incomingContactRequestsRef.current = incomingContactRequests;
+  }, [incomingContactRequests]);
+
+  useEffect(() => {
+    pendingInvitationsRef.current = pendingInvitations;
+  }, [pendingInvitations]);
 
   // Handlers for Contact Requests & Blocking
   const handleAcceptContactRequest = async (request: ContactRequest) => {
@@ -418,10 +479,17 @@ export default function App() {
       activeWebRTCSessionRef.current.cleanup();
       activeWebRTCSessionRef.current = null;
     }
-    if (currentCall) {
-      endCallSession(currentCall.callId).catch(() => {});
+    const endingCall = currentCallRef.current || currentCall;
+    if (endingCall) {
+      endCallSession(endingCall.callId).catch(() => {});
+      if (endingCall.isGroup && endingCall.targetId) {
+        const room = roomsRef.current.find((r) => r.id === endingCall.targetId);
+        if (room && room.activeCall?.callId === endingCall.callId) {
+          saveRoomRealtime({ ...room, activeCall: null }).catch(() => {});
+        }
+      }
       if (peerMeshRef.current) {
-        peerMeshRef.current.endCall(currentCall.callId);
+        peerMeshRef.current.endCall(endingCall.callId);
       }
     }
     if (localStreamRef.current) {
@@ -432,6 +500,7 @@ export default function App() {
     setRemoteStreams(new Map());
     setSpeakingPeers({});
     setCurrentCall(null);
+    setCallConnectionState('connecting');
     setIsScreenSharing(false);
     setIsMuted(false);
     setIsCameraOff(false);
@@ -511,10 +580,186 @@ export default function App() {
     };
   }, [currentUser.id, JSON.stringify(currentUser.contacts || [])]);
 
-  // Real-Time Contact Requests Subscription (Incoming requests)
+  // Enable mobile device notifications handler
+  const handleEnableDeviceAlerts = useCallback(async () => {
+    const res = await requestMobileNotificationPermission();
+    setNotificationPermission(res);
+    if (res === 'granted') {
+      showDeviceNotification({
+        title: 'Elie Chat Alerts Active',
+        body: 'You will be notified of new messages, contact requests, and calls when mobile data reconnects.',
+        tag: 'elie-alerts-enabled',
+      }).catch(() => {});
+    }
+  }, []);
+
+  // Register lightweight service worker & handle notification click jumps
   useEffect(() => {
+    registerNotificationServiceWorker().catch(() => {});
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const handleSwMessage = (event: MessageEvent) => {
+        if (event.data?.type === 'ELIE_NOTIFICATION_CLICK') {
+          const payload = event.data.payload || {};
+          if (payload.kind === 'contact_request') {
+            setMobileScreen('sidebar');
+          } else if (payload.targetId) {
+            if (payload.isGroup) {
+              setActiveRoomId(payload.targetId);
+              setActiveDirectUserId(null);
+            } else {
+              setActiveDirectUserId(payload.targetId);
+              setActiveRoomId(null);
+            }
+            setMobileScreen('chat');
+          }
+        }
+      };
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+      return () => {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      };
+    }
+  }, []);
+
+  // Mobile Data / Network Offline-to-Online Detection & Missed Messages / Contact Requests Alert
+  const wasOfflineRef = useRef<boolean>(false);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const evaluateMissedItemsAfterReconnect = useCallback(() => {
+    const counts = unreadCountsRef.current;
+    const totalUnreadMsgs = Object.values(counts).reduce((sum, c) => sum + c, 0);
+    const pendingReqs = incomingContactRequestsRef.current;
+    const pendingInvs = pendingInvitationsRef.current;
+
+    if (totalUnreadMsgs === 0 && pendingReqs.length === 0 && pendingInvs.length === 0) {
+      return;
+    }
+
+    let firstUnreadTarget: { id: string; isGroup: boolean; label: string } | undefined;
+    for (const [convKey, cnt] of Object.entries(counts)) {
+      if (cnt <= 0) continue;
+      if (convKey.startsWith('room__')) {
+        const rId = convKey.replace('room__', '');
+        const room = roomsRef.current.find((r) => r.id === rId);
+        firstUnreadTarget = { id: rId, isGroup: true, label: room?.name || 'Group Chat' };
+      } else {
+        const parts = convKey.split('__');
+        const otherId = parts.find((id) => id !== currentUserRef.current.id);
+        if (otherId) {
+          firstUnreadTarget = { id: otherId, isGroup: false, label: 'Direct Message' };
+        }
+      }
+      if (firstUnreadTarget) break;
+    }
+
+    setReconnectSummary({
+      unreadMessagesCount: totalUnreadMsgs,
+      pendingContactRequestsCount: pendingReqs.length,
+      pendingInvitationsCount: pendingInvs.length,
+      firstUnreadTarget,
+      firstContactRequestSender: pendingReqs[0]?.senderName,
+    });
+
+    playMessageNotification();
+
+    const parts: string[] = [];
+    if (totalUnreadMsgs > 0) {
+      parts.push(`${totalUnreadMsgs} unread message${totalUnreadMsgs > 1 ? 's' : ''}`);
+    }
+    if (pendingReqs.length > 0) {
+      parts.push(`${pendingReqs.length} new contact request${pendingReqs.length > 1 ? 's' : ''}`);
+    }
+    if (pendingInvs.length > 0) {
+      parts.push(`${pendingInvs.length} group invitation${pendingInvs.length > 1 ? 's' : ''}`);
+    }
+
+    showDeviceNotification({
+      title: 'Elie Chat · Mobile Data Connected',
+      body: `You have ${parts.join(' and ')}.`,
+      tag: 'elie-reconnect-summary',
+      data: firstUnreadTarget
+        ? { kind: 'message', targetId: firstUnreadTarget.id, isGroup: firstUnreadTarget.isGroup }
+        : { kind: 'contact_request' },
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const handleOffline = () => {
+      wasOfflineRef.current = true;
+      setIsConnected(false);
+    };
+
+    const handleOnline = () => {
+      setIsConnected(true);
+      enableNetwork(db).catch(() => {});
+      saveUserRealtime(currentUserRef.current, selfPeerId).catch(() => {});
+
+      if (wasOfflineRef.current) {
+        wasOfflineRef.current = false;
+        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+        // Allow 1.1s for Firestore onSnapshot to pull missed messages & contact requests
+        reconnectTimerRef.current = setTimeout(() => {
+          evaluateMissedItemsAfterReconnect();
+        }, 1100);
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && navigator.onLine) {
+        setIsConnected(true);
+        enableNetwork(db).catch(() => {});
+        if (wasOfflineRef.current) {
+          wasOfflineRef.current = false;
+          if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+          reconnectTimerRef.current = setTimeout(() => {
+            evaluateMissedItemsAfterReconnect();
+          }, 1100);
+        }
+      }
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [evaluateMissedItemsAfterReconnect, selfPeerId]);
+
+  // Real-Time Contact Requests Subscription (Incoming requests + live device alert)
+  const seenContactReqIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedInitialContactReqsRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    hasLoadedInitialContactReqsRef.current = false;
+    seenContactReqIdsRef.current.clear();
+
     const unsub = subscribeIncomingContactRequests(currentUser.id, (reqs) => {
       setIncomingContactRequests(reqs);
+
+      if (!hasLoadedInitialContactReqsRef.current) {
+        hasLoadedInitialContactReqsRef.current = true;
+        reqs.forEach((r) => seenContactReqIdsRef.current.add(r.id));
+        return;
+      }
+
+      reqs.forEach((r) => {
+        if (!seenContactReqIdsRef.current.has(r.id)) {
+          seenContactReqIdsRef.current.add(r.id);
+          playMessageNotification();
+          showDeviceNotification({
+            title: 'New Contact Request · Elie Chat',
+            body: `${r.senderName} (@${r.senderUsername || 'user'}) wants to connect with you.`,
+            tag: `contact-req-${r.id}`,
+            data: { kind: 'contact_request' },
+          }).catch(() => {});
+        }
+      });
     });
     return () => {
       unsub();
@@ -641,14 +886,28 @@ export default function App() {
     };
   }, [activeRoomId, activeDirectUserId, currentUser.id, currentUser.readReceiptsEnabled, rooms, pendingInvitations, messagePageSize]);
 
-  // Real-Time Firestore Subscription: Track all messages & unread counts
+  // Real-Time Firestore Subscription: Track all messages, properly scoped DM unread counts & new-message alerts
+  const seenMessageIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedInitialMessagesRef = useRef<boolean>(false);
+
   useEffect(() => {
+    hasLoadedInitialMessagesRef.current = false;
+    seenMessageIdsRef.current.clear();
+
     const unsubscribe = subscribeAllMessagesRealtime((allMessages: Message[]) => {
       setAllRecentMessages(allMessages);
       const counts: Record<string, number> = {};
 
       allMessages.forEach((msg: Message) => {
         if (msg.senderId === currentUser.id) return;
+        // Scoped DM check: only count 1-on-1 DMs where currentUser is the recipient!
+        if (!msg.isGroup && msg.targetId !== currentUser.id) return;
+        // Private group check: only count unread for private groups where user is an active member
+        if (msg.isGroup) {
+          const room = roomsRef.current.find((r) => r.id === msg.targetId);
+          if (room?.isPrivate && !isGroupMember(room, currentUser.id)) return;
+        }
+
         const isRead = msg.readBy && msg.readBy.includes(currentUser.id);
         if (!isRead) {
           const key = msg.isGroup ? `room__${msg.targetId}` : [currentUser.id, msg.senderId].sort().join('__');
@@ -657,6 +916,56 @@ export default function App() {
       });
 
       setUnreadCounts(counts);
+
+      if (!hasLoadedInitialMessagesRef.current) {
+        hasLoadedInitialMessagesRef.current = true;
+        allMessages.forEach((m) => seenMessageIdsRef.current.add(m.id));
+        return;
+      }
+
+      // Notify on genuinely new incoming messages addressed to this user
+      allMessages.forEach((msg: Message) => {
+        if (seenMessageIdsRef.current.has(msg.id)) return;
+        seenMessageIdsRef.current.add(msg.id);
+        if (msg.senderId === currentUser.id) return;
+        if (!msg.isGroup && msg.targetId !== currentUser.id) return;
+        if (msg.isGroup) {
+          const room = roomsRef.current.find((r) => r.id === msg.targetId);
+          if (room?.isPrivate && !isGroupMember(room, currentUser.id)) return;
+        }
+
+        const isRead = msg.readBy && msg.readBy.includes(currentUser.id);
+        if (isRead) return;
+
+        // Notify if app is backgrounded or message belongs to a different thread
+        const viewingSender =
+          (!msg.isGroup && activeDirectUserIdRef.current === msg.senderId && !document.hidden) ||
+          (msg.isGroup && activeDirectUserIdRef.current === null && activeRoomIdRef.current === msg.targetId && !document.hidden);
+
+        if (!viewingSender) {
+          playMessageNotification();
+          const previewText = msg.voiceAudio
+            ? 'Sent a voice message'
+            : msg.mediaType === 'video'
+            ? `Sent a video${msg.fileName ? `: ${msg.fileName}` : ''}`
+            : msg.mediaType === 'file'
+            ? `Sent a document: ${msg.fileName || 'Attachment'}`
+            : msg.mediaType === 'image'
+            ? 'Sent a photo'
+            : msg.text || 'New message';
+
+          showDeviceNotification({
+            title: `${msg.senderName} · Elie Chat`,
+            body: previewText.slice(0, 140),
+            tag: `msg-${msg.conversationId}`,
+            data: {
+              kind: 'message',
+              targetId: msg.isGroup ? msg.targetId : msg.senderId,
+              isGroup: msg.isGroup,
+            },
+          }).catch(() => {});
+        }
+      });
     });
 
     return () => {
@@ -694,32 +1003,50 @@ export default function App() {
     return list;
   }, [users, allRecentMessages, currentUser.id, unreadCounts]);
 
-  // Real-Time Firestore Subscription: Incoming WebRTC Call Signaling
+  // Real-Time Firestore Subscription: Incoming WebRTC Call Signaling (stable ref avoids listener churn)
   useEffect(() => {
-    const unsubscribe = subscribeIncomingCalls(currentUser.id, (call: CallSession) => {
-      if (currentCall) {
-        rejectCallSession(call.id).catch(() => {});
-        return;
-      }
+    const unsubscribe = subscribeIncomingCalls(
+      currentUser.id,
+      (call: CallSession) => {
+        if (currentCallRef.current) {
+          rejectCallSession(call.id).catch(() => {});
+          return;
+        }
 
-      playCallingRing();
-      setIncomingCallData({
-        callId: call.id,
-        callType: call.type,
-        caller: {
-          id: call.callerId,
-          name: call.callerName,
-          avatar: call.callerAvatar,
-        },
-        isGroup: call.isGroup,
-        targetId: call.callerId,
-      });
-    });
+        playCallingRing();
+        setIncomingCallData({
+          callId: call.id,
+          callType: call.type,
+          caller: {
+            id: call.callerId,
+            name: call.callerName,
+            avatar: call.callerAvatar,
+          },
+          isGroup: call.isGroup,
+          targetId: call.callerId,
+        });
+
+        if (document.hidden) {
+          showDeviceNotification({
+            title: `Incoming ${call.type === 'video' ? 'Video' : 'Voice'} Call`,
+            body: `${call.callerName} is calling you on Elie Chat`,
+            tag: `call-${call.id}`,
+            requireInteraction: true,
+          }).catch(() => {});
+        }
+      },
+      (cancelledCallId: string) => {
+        if (incomingCallDataRef.current?.callId === cancelledCallId) {
+          stopRingtone();
+          setIncomingCallData(null);
+        }
+      }
+    );
 
     return () => {
       unsubscribe();
     };
-  }, [currentUser.id, currentCall]);
+  }, [currentUser.id]);
 
   // Handle Starting a Call (Real WebRTC with Firestore Signaling)
   const handleStartCall = async (type: 'audio' | 'video', targetUser?: User, room?: Room) => {
@@ -740,6 +1067,7 @@ export default function App() {
       setLocalStreamState(stream);
       setIsCameraOff(type === 'audio');
       setIsMuted(false);
+      setCallConnectionState('connecting');
 
       if (!isGroup && targetUser) {
         playCallingRing();
@@ -764,6 +1092,9 @@ export default function App() {
               endCallCleanup();
             }
           },
+          onConnectionStateChange: (connState) => {
+            setCallConnectionState(connState);
+          },
           onCallEnded: () => {
             playCallEnded();
             endCallCleanup();
@@ -771,8 +1102,22 @@ export default function App() {
         });
 
         activeWebRTCSessionRef.current = session;
-      } else if (peerMeshRef.current) {
-        peerMeshRef.current.startCall(callId, type, targetId, isGroup, stream);
+      } else {
+        if (peerMeshRef.current) {
+          peerMeshRef.current.startCall(callId, type, targetId, isGroup, stream);
+        }
+        if (isGroup && room) {
+          saveRoomRealtime({
+            ...room,
+            activeCall: {
+              callId,
+              callType: type,
+              startedAt: Date.now(),
+              participants: [currentUser.id],
+            },
+          }).catch(() => {});
+        }
+        setCallConnectionState('connected');
       }
 
       const initialCall: ActiveCall = {
@@ -801,7 +1146,7 @@ export default function App() {
                   name: targetUser.name,
                   avatar: targetUser.avatar,
                   isMuted: false,
-                  isCameraOff: false,
+                  isCameraOff: type === 'audio',
                   isScreenSharing: false,
                   joinedAt: Date.now(),
                 },
@@ -836,6 +1181,7 @@ export default function App() {
       setLocalStreamState(stream);
       setIsCameraOff(callType === 'audio');
       setIsMuted(false);
+      setCallConnectionState('connecting');
 
       if (!isGroup) {
         const session = await answerIncomingCall({
@@ -850,6 +1196,9 @@ export default function App() {
               playCallEnded();
               endCallCleanup();
             }
+          },
+          onConnectionStateChange: (connState) => {
+            setCallConnectionState(connState);
           },
           onCallEnded: () => {
             playCallEnded();
@@ -1174,6 +1523,8 @@ export default function App() {
     mediaType?: 'image' | 'video' | 'file' | 'audio';
     fileName?: string;
     fileSize?: number;
+    storagePath?: string;
+    mimeType?: string;
     voiceAudio?: string;
     voiceDuration?: number;
     replyTo?: { id: string; senderName: string; text: string };
@@ -1207,6 +1558,8 @@ export default function App() {
       mediaType: payload.mediaType,
       fileName: payload.fileName,
       fileSize: payload.fileSize,
+      storagePath: payload.storagePath,
+      mimeType: payload.mimeType,
       voiceAudio: payload.voiceAudio,
       voiceDuration: payload.voiceDuration,
       replyTo: payload.replyTo,
@@ -1335,7 +1688,103 @@ export default function App() {
         onSelectNotification={handleSelectNotification}
         onOpenAllContacts={() => setIsAllContactsOpen(true)}
         contactsCount={users.filter((u) => u.id !== currentUser.id).length}
+        notificationPermission={notificationPermission}
+        onEnableDeviceAlerts={handleEnableDeviceAlerts}
       />
+
+      {/* Offline / Mobile Data Off Banner */}
+      {!isConnected && (
+        <div className="bg-slate-900 border-b border-amber-500/40 px-4 py-2 text-xs text-amber-200 flex items-center justify-between gap-3 shrink-0 z-30">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+            <span>
+              <strong>Offline Mode:</strong> Mobile data or Wi-Fi is off. Cached conversations remain visible, and large uploads will auto-resume when data turns back on.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Data Reconnect Summary Banner (Unread Messages + New Contact Requests) */}
+      {isConnected && reconnectSummary && (
+        <div className="bg-emerald-950/90 border-b border-emerald-500/40 px-4 py-2.5 text-xs text-emerald-100 flex flex-wrap items-center justify-between gap-2.5 shrink-0 z-30">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            <span className="truncate">
+              <strong>Data Reconnected:</strong>{' '}
+              {reconnectSummary.unreadMessagesCount > 0 && (
+                <span>
+                  {reconnectSummary.unreadMessagesCount} new message{reconnectSummary.unreadMessagesCount > 1 ? 's' : ''}
+                </span>
+              )}
+              {reconnectSummary.unreadMessagesCount > 0 && reconnectSummary.pendingContactRequestsCount > 0 && ' · '}
+              {reconnectSummary.pendingContactRequestsCount > 0 && (
+                <span>
+                  {reconnectSummary.pendingContactRequestsCount} new contact request{reconnectSummary.pendingContactRequestsCount > 1 ? 's' : ''}
+                  {reconnectSummary.firstContactRequestSender ? ` (from ${reconnectSummary.firstContactRequestSender})` : ''}
+                </span>
+              )}
+              {reconnectSummary.pendingInvitationsCount > 0 && (
+                <span>
+                  {(reconnectSummary.unreadMessagesCount > 0 || reconnectSummary.pendingContactRequestsCount > 0) ? ' · ' : ''}
+                  {reconnectSummary.pendingInvitationsCount} group invite{reconnectSummary.pendingInvitationsCount > 1 ? 's' : ''}
+                </span>
+              )}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {reconnectSummary.firstUnreadTarget && (
+              <button
+                type="button"
+                onClick={() => {
+                  const t = reconnectSummary.firstUnreadTarget!;
+                  if (t.isGroup) {
+                    setActiveRoomId(t.id);
+                    setActiveDirectUserId(null);
+                  } else {
+                    setActiveDirectUserId(t.id);
+                    setActiveRoomId(null);
+                  }
+                  setActiveTab('chats');
+                  setMobileScreen('chat');
+                  setReconnectSummary(null);
+                }}
+                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-semibold transition-colors"
+              >
+                View Message
+              </button>
+            )}
+            {reconnectSummary.pendingContactRequestsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('chats');
+                  setMobileScreen('sidebar');
+                  setReconnectSummary(null);
+                }}
+                className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-[11px] font-semibold transition-colors"
+              >
+                View Requests
+              </button>
+            )}
+            {notificationPermission === 'default' && (
+              <button
+                type="button"
+                onClick={handleEnableDeviceAlerts}
+                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[11px] font-medium border border-slate-700 transition-colors"
+              >
+                Enable Mobile Alerts
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setReconnectSummary(null)}
+              className="text-emerald-300 hover:text-white px-2 py-1 rounded text-[11px] font-medium"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Firestore Spark Free Quota Status Notification */}
       {quotaStatus.isQuotaExhausted && (
@@ -1476,6 +1925,7 @@ export default function App() {
           localStream={localStreamState}
           remoteStreams={remoteStreams}
           speakingPeers={speakingPeers}
+          callConnectionState={callConnectionState}
           onEndCall={handleEndCall}
           onToggleMic={handleToggleMic}
           onToggleVideo={handleToggleVideo}

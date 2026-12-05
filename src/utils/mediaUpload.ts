@@ -7,6 +7,8 @@ export interface ChatMediaUploadResult {
   fileName: string;
   fileSize: number;
   originalSize?: number;
+  storagePath: string;
+  mimeType: string;
   thumbnailUrl?: string;
   speedMs: number;
 }
@@ -15,6 +17,7 @@ export interface UploadProgressEvent {
   pct: number; // 0 to 100
   bytesTransferred: number;
   totalBytes: number;
+  isPaused?: boolean;
   speedBytesPerSec: number;
   speedFormatted: string; // e.g. "2.4 MB/s"
   timeRemainingSec: number;
@@ -23,6 +26,8 @@ export interface UploadProgressEvent {
 
 export interface UploadHandle {
   id: string;
+  pause: () => boolean;
+  resume: () => boolean;
   cancel: () => void;
   promise: Promise<ChatMediaUploadResult>;
 }
@@ -73,6 +78,36 @@ export function getAccurateVideoMimeType(file: File): string {
   if (name.endsWith('.avi')) return 'video/x-msvideo';
   if (name.endsWith('.3gp')) return 'video/3gpp';
   return 'video/mp4';
+}
+
+/**
+ * Returns accurate document MIME type when mobile file pickers omit or genericize file.type
+ */
+export function getAccurateDocumentMimeType(file: File): string {
+  if (file.type && file.type !== 'application/octet-stream') {
+    return file.type;
+  }
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.pdf')) return 'application/pdf';
+  if (name.endsWith('.doc')) return 'application/msword';
+  if (name.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (name.endsWith('.xls')) return 'application/vnd.ms-excel';
+  if (name.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (name.endsWith('.ppt')) return 'application/vnd.ms-powerpoint';
+  if (name.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  if (name.endsWith('.odt')) return 'application/vnd.oasis.opendocument.text';
+  if (name.endsWith('.ods')) return 'application/vnd.oasis.opendocument.spreadsheet';
+  if (name.endsWith('.odp')) return 'application/vnd.oasis.opendocument.presentation';
+  if (name.endsWith('.zip')) return 'application/zip';
+  if (name.endsWith('.rar')) return 'application/vnd.rar';
+  if (name.endsWith('.7z')) return 'application/x-7z-compressed';
+  if (name.endsWith('.csv')) return 'text/csv';
+  if (name.endsWith('.txt') || name.endsWith('.md')) return 'text/plain';
+  if (name.endsWith('.json')) return 'application/json';
+  if (name.endsWith('.xml')) return 'application/xml';
+  if (name.endsWith('.rtf')) return 'application/rtf';
+  if (name.endsWith('.epub')) return 'application/epub+zip';
+  return 'application/octet-stream';
 }
 
 /**
@@ -353,13 +388,53 @@ export function uploadChatMediaWithHandle(params: {
   onProgress?: (event: UploadProgressEvent) => void;
   maxRetries?: number;
 }): UploadHandle {
-  const { file: rawFile, conversationId, userId, onProgress, maxRetries = 2 } = params;
+  const { file: rawFile, conversationId, userId, onProgress, maxRetries = 3 } = params;
   const uploadId = `upl_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   let isCancelled = false;
+  let userPaused = false;
   let activeTask: UploadTask | null = null;
+  let latestProgress: UploadProgressEvent = {
+    pct: 0,
+    bytesTransferred: 0,
+    totalBytes: rawFile.size,
+    isPaused: false,
+    speedBytesPerSec: 0,
+    speedFormatted: '0 B/s',
+    timeRemainingSec: 0,
+    timeRemainingFormatted: '',
+  };
+
+  const pause = (): boolean => {
+    if (!activeTask) return false;
+    try {
+      userPaused = true;
+      const ok = activeTask.pause();
+      if (ok && onProgress) {
+        onProgress({ ...latestProgress, isPaused: true, speedFormatted: 'Paused' });
+      }
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const resume = (): boolean => {
+    if (!activeTask) return false;
+    try {
+      userPaused = false;
+      const ok = activeTask.resume();
+      if (ok && onProgress) {
+        onProgress({ ...latestProgress, isPaused: false });
+      }
+      return ok;
+    } catch {
+      return false;
+    }
+  };
 
   const cancel = () => {
     isCancelled = true;
+    userPaused = false;
     if (activeTask) {
       try {
         activeTask.cancel();
@@ -372,10 +447,14 @@ export function uploadChatMediaWithHandle(params: {
   const promise = (async (): Promise<ChatMediaUploadResult> => {
     const startTime = performance.now();
     const mediaType = detectMediaType(rawFile);
-    const maxBytes = 100 * 1024 * 1024; // 100MB max limit for videos and attachments
+    const maxBytes = 250 * 1024 * 1024; // 250MB max limit for large documents, videos, and archives
 
     if (rawFile.size > maxBytes) {
-      throw new Error(`File is too large (${formatBytes(rawFile.size)}). Maximum upload size is 100MB.`);
+      throw new Error(`File is too large (${formatBytes(rawFile.size)}). Maximum upload size is 250MB.`);
+    }
+
+    if (rawFile.size <= 0) {
+      throw new Error('Cannot upload an empty 0-byte file.');
     }
 
     // 1. Instant client-side compression for images (<60ms)
@@ -392,8 +471,6 @@ export function uploadChatMediaWithHandle(params: {
         console.warn('Image optimization fallback to raw:', e);
       }
     } else if (mediaType === 'video') {
-      // For videos: NEVER transcode or compress client-side! Upload raw bytes directly.
-      // Only extract a lightweight snapshot poster in background.
       try {
         const thumb = await generateVideoThumbnail(rawFile);
         if (thumb) thumbnailUrl = thumb;
@@ -416,20 +493,23 @@ export function uploadChatMediaWithHandle(params: {
     const customMetadata = {
       uploadedBy: userId,
       uploadedAt: String(timestamp),
-      originalName: rawFile.name,
+      originalName: rawFile.name.slice(0, 256),
       mediaType,
     };
 
-    const determinedContentType = mediaType === 'video'
-      ? getAccurateVideoMimeType(fileToUpload)
-      : (fileToUpload.type || 'application/octet-stream');
+    const determinedContentType =
+      mediaType === 'video'
+        ? getAccurateVideoMimeType(fileToUpload)
+        : mediaType === 'file'
+        ? getAccurateDocumentMimeType(fileToUpload)
+        : fileToUpload.type || 'application/octet-stream';
 
     let downloadUrl = '';
 
-    // FAST-PATH: If file is an image/file <= 2.5MB, use direct single-roundtrip uploadBytes!
-    // For videos, ALWAYS use uploadBytesResumable for reliable streaming chunks and retry
+    // Use direct uploadBytes only for small non-video files <= 1MB;
+    // ALL large documents, videos, and files > 1MB use uploadBytesResumable for chunked stability + pause/resume
     const isVideo = mediaType === 'video';
-    const useFastDirectUpload = !isVideo && totalBytes <= 2.5 * 1024 * 1024;
+    const useFastDirectUpload = !isVideo && totalBytes <= 1 * 1024 * 1024;
 
     let attempts = 0;
     while (attempts <= maxRetries) {
@@ -438,15 +518,16 @@ export function uploadChatMediaWithHandle(params: {
 
       try {
         if (useFastDirectUpload) {
-          // Report initial 15% progress
           if (onProgress) {
             const stats = speedTracker(Math.round(totalBytes * 0.15));
-            onProgress({
+            latestProgress = {
               pct: 15,
               bytesTransferred: Math.round(totalBytes * 0.15),
               totalBytes,
+              isPaused: false,
               ...stats,
-            });
+            };
+            onProgress(latestProgress);
           }
 
           const snapshot = await uploadBytes(storageRef, fileToUpload, {
@@ -456,31 +537,22 @@ export function uploadChatMediaWithHandle(params: {
 
           if (isCancelled) throw new Error('Upload cancelled by user.');
 
-          if (onProgress) {
-            const stats = speedTracker(totalBytes);
-            onProgress({
-              pct: 90,
-              bytesTransferred: totalBytes,
-              totalBytes,
-              ...stats,
-            });
-          }
-
           downloadUrl = await getDownloadURL(snapshot.ref);
 
           if (onProgress) {
             const stats = speedTracker(totalBytes);
-            onProgress({
+            latestProgress = {
               pct: 100,
               bytesTransferred: totalBytes,
               totalBytes,
+              isPaused: false,
               ...stats,
-            });
+            };
+            onProgress(latestProgress);
           }
-          break; // Success!
+          break;
         } else {
-          // RESUMABLE PATH for files > 2.5MB:
-          // Supports progress events, pausing, and network drop recovery
+          // RESUMABLE CHUNKED UPLOAD PATH for large documents (>1MB) and all videos
           const uploadTask = uploadBytesResumable(storageRef, fileToUpload, {
             contentType: determinedContentType,
             customMetadata,
@@ -488,40 +560,64 @@ export function uploadChatMediaWithHandle(params: {
           activeTask = uploadTask;
 
           await new Promise<void>((resolve, reject) => {
+            const handleOnlineAutoResume = () => {
+              if (!isCancelled && !userPaused && uploadTask.snapshot.state === 'paused') {
+                try {
+                  uploadTask.resume();
+                } catch {
+                  // ignore
+                }
+              }
+            };
+            window.addEventListener('online', handleOnlineAutoResume);
+
+            const cleanupOnlineListener = () => {
+              window.removeEventListener('online', handleOnlineAutoResume);
+            };
+
             uploadTask.on(
               'state_changed',
               (snapshot) => {
                 if (isCancelled) {
+                  cleanupOnlineListener();
                   uploadTask.cancel();
                   reject(new Error('Upload cancelled by user.'));
                   return;
                 }
 
+                const paused = snapshot.state === 'paused';
                 if (snapshot.totalBytes > 0 && onProgress) {
                   const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
                   const stats = speedTracker(snapshot.bytesTransferred);
-                  onProgress({
-                    pct: Math.min(pct, 98),
+                  latestProgress = {
+                    pct: Math.min(pct, 99),
                     bytesTransferred: snapshot.bytesTransferred,
                     totalBytes: snapshot.totalBytes,
+                    isPaused: paused,
                     ...stats,
-                  });
+                    speedFormatted: paused ? 'Paused' : stats.speedFormatted,
+                  };
+                  onProgress(latestProgress);
                 }
               },
               (err) => {
+                cleanupOnlineListener();
                 reject(err);
               },
               async () => {
+                cleanupOnlineListener();
                 try {
                   downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
                   if (onProgress) {
                     const stats = speedTracker(totalBytes);
-                    onProgress({
+                    latestProgress = {
                       pct: 100,
                       bytesTransferred: totalBytes,
                       totalBytes,
+                      isPaused: false,
                       ...stats,
-                    });
+                    };
+                    onProgress(latestProgress);
                   }
                   resolve();
                 } catch (urlErr) {
@@ -530,18 +626,16 @@ export function uploadChatMediaWithHandle(params: {
               }
             );
           });
-          break; // Success!
+          break;
         }
       } catch (err: any) {
-        if (isCancelled || err.message?.includes('cancelled')) {
+        if (isCancelled || err.message?.includes('cancelled') || err.code === 'storage/canceled') {
           throw new Error('Upload cancelled by user.');
         }
 
         console.warn(`Upload attempt ${attempts} failed:`, err);
         if (attempts > maxRetries) {
-          // Emergency fallback strictly for tiny image previews under 300KB if Firebase is unreachable
           if (mediaType === 'image' && fileToUpload.size < 300 * 1024) {
-            console.warn('Falling back to local DataURL transport for small image...');
             downloadUrl = await new Promise<string>((resolve, reject) => {
               const reader = new FileReader();
               reader.onload = () => resolve(reader.result as string);
@@ -550,10 +644,13 @@ export function uploadChatMediaWithHandle(params: {
             });
             break;
           }
-          throw new Error(`Upload failed after ${maxRetries} attempts: ${err.message || 'Network error'}`);
+          throw new Error(
+            !navigator.onLine
+              ? 'Network offline. Turn mobile data back on and tap Retry.'
+              : `Upload failed after ${maxRetries} attempts: ${err.message || 'Network error'}`
+          );
         }
-        // Wait 300ms before retrying
-        await new Promise((r) => setTimeout(r, 300 * attempts));
+        await new Promise((r) => setTimeout(r, 500 * attempts));
       }
     }
 
@@ -562,9 +659,11 @@ export function uploadChatMediaWithHandle(params: {
     return {
       mediaUrl: downloadUrl,
       mediaType,
-      fileName: rawFile.name,
+      fileName: rawFile.name.slice(0, 256),
       fileSize: fileToUpload.size,
       originalSize,
+      storagePath: filePath.slice(0, 500),
+      mimeType: determinedContentType.slice(0, 150),
       thumbnailUrl,
       speedMs,
     };
@@ -572,6 +671,8 @@ export function uploadChatMediaWithHandle(params: {
 
   return {
     id: uploadId,
+    pause,
+    resume,
     cancel,
     promise,
   };

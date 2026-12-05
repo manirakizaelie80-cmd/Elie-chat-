@@ -48,14 +48,19 @@ export interface QueuedMediaItem {
   fileName: string;
   fileSize: number;
   originalSize?: number;
-  status: 'pending' | 'uploading' | 'completed' | 'error';
+  status: 'pending' | 'uploading' | 'paused' | 'completed' | 'error';
   progress: number;
+  bytesTransferred?: number;
   speedFormatted?: string;
   timeRemainingFormatted?: string;
   uploadedUrl?: string;
+  storagePath?: string;
+  mimeType?: string;
   speedMs?: number;
   dataUrl?: string;
   errorMessage?: string;
+  pauseHandle?: () => boolean;
+  resumeHandle?: () => boolean;
   cancelHandle?: () => void;
   filePromise?: Promise<string>;
 }
@@ -73,6 +78,8 @@ interface ChatAreaProps {
     mediaType?: 'image' | 'video' | 'file' | 'audio';
     fileName?: string;
     fileSize?: number;
+    storagePath?: string;
+    mimeType?: string;
     voiceAudio?: string;
     voiceDuration?: number;
     replyTo?: { id: string; senderName: string; text: string };
@@ -244,7 +251,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             item.id === nextPending.id
               ? {
                   ...item,
+                  status: ev.isPaused ? 'paused' : item.status === 'completed' ? 'completed' : 'uploading',
                   progress: ev.pct,
+                  bytesTransferred: ev.bytesTransferred,
                   speedFormatted: ev.speedFormatted,
                   timeRemainingFormatted: ev.timeRemainingFormatted,
                 }
@@ -262,6 +271,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           ? {
               ...item,
               status: 'uploading',
+              pauseHandle: handle.pause,
+              resumeHandle: handle.resume,
               cancelHandle: handle.cancel,
               filePromise,
             }
@@ -278,7 +289,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   ...item,
                   status: 'completed',
                   progress: 100,
+                  bytesTransferred: res.fileSize,
                   uploadedUrl: res.mediaUrl,
+                  storagePath: res.storagePath,
+                  mimeType: res.mimeType,
                   fileSize: res.fileSize,
                   originalSize: res.originalSize,
                   speedMs: res.speedMs,
@@ -310,7 +324,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   useEffect(() => {
     if (!isPendingAutoSend || attachedQueue.length === 0) return;
 
-    const hasIncomplete = attachedQueue.some((item) => item.status === 'pending' || item.status === 'uploading');
+    const hasIncomplete = attachedQueue.some(
+      (item) => item.status === 'pending' || item.status === 'uploading' || item.status === 'paused'
+    );
     if (hasIncomplete) return;
 
     const completedItems = attachedQueue.filter((item) => item.status === 'completed' && item.uploadedUrl);
@@ -326,6 +342,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           mediaType: item.type,
           fileName: item.fileName,
           fileSize: item.fileSize,
+          storagePath: item.storagePath,
+          mimeType: item.mimeType,
           replyTo: index === 0 ? pending.replyTo : undefined,
         });
       });
@@ -459,6 +477,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           mediaType: item.type,
           fileName: item.fileName,
           fileSize: item.fileSize,
+          storagePath: item.storagePath,
+          mimeType: item.mimeType,
           replyTo: index === 0 ? replyContext : undefined,
           status: 'sent',
         });
@@ -1126,30 +1146,38 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                             </div>
                           </div>
                         ) : msg.mediaType === 'file' ? (
-                          <a
-                            href={msg.mediaUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            download={msg.fileName || 'attachment'}
+                          <div
                             className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${
                               isMe
-                                ? 'bg-blue-700/80 border-blue-400/40 text-white hover:bg-blue-700'
-                                : 'bg-slate-900 border-slate-700 text-slate-100 hover:bg-slate-850'
+                                ? 'bg-blue-700/80 border-blue-400/40 text-white'
+                                : 'bg-slate-900 border-slate-700 text-slate-100'
                             }`}
                           >
-                            <div className="p-2 rounded-lg bg-blue-500/20 text-blue-300 shrink-0">
-                              <FileText className="w-5 h-5" />
+                            <div className="w-10 h-10 rounded-lg bg-amber-500/20 border border-amber-400/30 text-amber-300 shrink-0 flex flex-col items-center justify-center">
+                              <FileText className="w-4 h-4" />
+                              <span className="text-[8px] font-bold uppercase tracking-wider leading-none mt-0.5">
+                                {(msg.fileName?.split('.').pop() || 'FILE').slice(0, 4)}
+                              </span>
                             </div>
                             <div className="flex-1 min-w-0 text-left">
                               <p className="font-semibold text-xs truncate">{msg.fileName || 'Document Attachment'}</p>
-                              <p className="text-[10px] opacity-75">
-                                {msg.fileSize ? formatBytes(msg.fileSize) : 'Download Attachment'}
+                              <p className="text-[10px] opacity-80 font-mono">
+                                {msg.fileSize ? formatBytes(msg.fileSize) : 'Document'}
+                                {msg.mimeType && msg.mimeType.includes('pdf') ? ' · PDF' : ''}
                               </p>
                             </div>
-                            <div className="p-1.5 rounded-md bg-white/10 hover:bg-white/20 shrink-0">
-                              <Download className="w-4 h-4" />
-                            </div>
-                          </a>
+                            <a
+                              href={msg.mediaUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={msg.fileName || 'attachment'}
+                              title="Open or download document"
+                              className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-medium flex items-center gap-1 shrink-0 transition-colors"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">Save</span>
+                            </a>
+                          </div>
                         ) : (
                           /* Image with Instant Local Rendering & Background Syncing Indicator */
                           <div className="overflow-hidden rounded-xl relative group">
@@ -1505,12 +1533,23 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                               </span>
                             )}
                           </span>
-                        ) : item.status === 'uploading' ? (
-                          <div className="flex items-center gap-2 text-blue-400 font-medium w-full">
-                            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                        ) : item.status === 'uploading' || item.status === 'paused' ? (
+                          <div className={`flex flex-wrap items-center gap-1.5 font-medium w-full ${item.status === 'paused' ? 'text-amber-400' : 'text-blue-400'}`}>
+                            {item.status === 'uploading' ? (
+                              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                            ) : (
+                              <Pause className="w-3 h-3 shrink-0" />
+                            )}
                             <span>{item.progress}%</span>
+                            {item.bytesTransferred !== undefined && item.fileSize > 1024 * 1024 && (
+                              <span className="text-slate-300">
+                                ({formatBytes(item.bytesTransferred)} / {formatBytes(item.fileSize)})
+                              </span>
+                            )}
                             {item.speedFormatted && <span>· {item.speedFormatted}</span>}
-                            {item.timeRemainingFormatted && <span className="text-slate-400">· {item.timeRemainingFormatted}</span>}
+                            {item.status === 'uploading' && item.timeRemainingFormatted && (
+                              <span className="text-slate-400">· {item.timeRemainingFormatted}</span>
+                            )}
                           </div>
                         ) : item.status === 'pending' ? (
                           <span className="text-slate-500 flex items-center gap-1">
@@ -1525,22 +1564,50 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         )}
                       </div>
 
-                      {/* Progress Bar for uploading item */}
-                      {item.status === 'uploading' && (
-                        <div className="w-full bg-slate-800 h-1 rounded-full overflow-hidden mt-1.5">
+                      {/* Progress Bar for uploading/paused item */}
+                      {(item.status === 'uploading' || item.status === 'paused') && (
+                        <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5">
                           <div
-                            className="bg-gradient-to-r from-blue-500 to-indigo-500 h-full rounded-full transition-all duration-150 ease-out"
-                            style={{ width: `${Math.max(5, item.progress)}%` }}
+                            className={`h-full rounded-full transition-all duration-150 ease-out ${
+                              item.status === 'paused'
+                                ? 'bg-amber-500'
+                                : 'bg-gradient-to-r from-blue-500 to-indigo-500'
+                            }`}
+                            style={{ width: `${Math.max(4, item.progress)}%` }}
                           />
                         </div>
                       )}
                     </div>
                   </div>
 
-                  {/* Actions: Retry or Cancel */}
+                  {/* Actions: Pause / Resume / Retry / Cancel */}
                   <div className="flex items-center gap-1 shrink-0">
+                    {item.status === 'uploading' && item.pauseHandle && item.fileSize > 1024 * 1024 && (
+                      <button
+                        type="button"
+                        onClick={() => item.pauseHandle?.()}
+                        title="Pause upload"
+                        className="p-1.5 hover:bg-slate-800 text-amber-300 hover:text-amber-200 rounded-lg transition-colors"
+                      >
+                        <Pause className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    {item.status === 'paused' && item.resumeHandle && (
+                      <button
+                        type="button"
+                        onClick={() => item.resumeHandle?.()}
+                        title="Resume upload"
+                        className="px-2 py-1 bg-blue-600/20 hover:bg-blue-600 border border-blue-500/40 text-blue-300 hover:text-white rounded-lg text-[11px] font-medium flex items-center gap-1 transition-colors"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>Resume</span>
+                      </button>
+                    )}
+
                     {item.status === 'error' && (
                       <button
+                        type="button"
                         onClick={() => handleRetryAttachment(item.id)}
                         title="Retry upload"
                         className="px-2 py-1 bg-red-950/80 hover:bg-red-900 border border-red-800 text-red-300 rounded-lg text-xs font-medium flex items-center gap-1 transition-colors"
@@ -1551,6 +1618,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     )}
 
                     <button
+                      type="button"
                       onClick={() => handleCancelAttachment(item.id)}
                       title="Cancel / remove"
                       className="p-1 hover:bg-slate-800 text-slate-400 hover:text-red-300 rounded-lg transition-colors"
@@ -1636,7 +1704,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 <input
                   type="file"
                   ref={docInputRef}
-                  accept="*/*"
+                  accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.7z,.txt,.csv,.json,.rtf,.odt,.md,application/*,text/*,*/*"
                   multiple
                   onChange={handleFileUpload}
                   className="hidden"
@@ -1665,7 +1733,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   {/* Video */}
                   <button
                     onClick={() => videoInputRef.current?.click()}
-                    title="Send video (high-speed upload)"
+                    title="Send video (up to 250MB resumable upload)"
                     className="p-1.5 text-slate-400 hover:text-indigo-400 hover:bg-slate-800 rounded-lg transition-colors shrink-0"
                   >
                     <Film className="w-4 h-4" />
@@ -1674,7 +1742,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   {/* Document / File */}
                   <button
                     onClick={() => docInputRef.current?.click()}
-                    title="Attach files or documents (instant render, multi-select)"
+                    title="Attach large documents & files (up to 250MB, resumable)"
                     className="p-1.5 text-slate-400 hover:text-amber-400 hover:bg-slate-800 rounded-lg transition-colors shrink-0"
                   >
                     <Paperclip className="w-4 h-4" />

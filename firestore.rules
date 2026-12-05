@@ -49,7 +49,8 @@ service cloud.firestore {
         && (!('isPrivate' in data) || data.isPrivate is bool)
         && (!('requiresApproval' in data) || data.requiresApproval is bool)
         && (!('memberIds' in data) || data.memberIds is list)
-        && (!('adminIds' in data) || data.adminIds is list);
+        && (!('adminIds' in data) || data.adminIds is list)
+        && (!('activeCall' in data) || data.activeCall == null || data.activeCall is map);
     }
 
     function isValidMessage(data) {
@@ -66,7 +67,9 @@ service cloud.firestore {
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 1000000))
         && (!('mediaType' in data) || data.mediaType in ['image', 'video', 'file', 'audio'])
         && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 256))
-        && (!('fileSize' in data) || data.fileSize is number)
+        && (!('fileSize' in data) || (data.fileSize is number && data.fileSize >= 0))
+        && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500))
+        && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 150))
         && (!('voiceAudio' in data) || (data.voiceAudio is string && data.voiceAudio.size() <= 1000000))
         && (!('voiceDuration' in data) || data.voiceDuration is number)
         && (!('status' in data) || data.status in ['sent', 'delivered', 'read'])

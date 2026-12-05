@@ -36,12 +36,14 @@ export async function saveMessageRealtime(message: Message): Promise<void> {
       timestamp: message.timestamp || Date.now(),
     };
 
-    if (message.senderAvatar) data.senderAvatar = message.senderAvatar;
-    if (message.text !== undefined) data.text = message.text;
-    if (message.mediaUrl) data.mediaUrl = message.mediaUrl;
+    if (message.senderAvatar) data.senderAvatar = message.senderAvatar.slice(0, 500000);
+    if (message.text !== undefined) data.text = message.text.slice(0, 5000);
+    if (message.mediaUrl) data.mediaUrl = message.mediaUrl.slice(0, 1000000);
     if (message.mediaType) data.mediaType = message.mediaType;
-    if (message.fileName) data.fileName = message.fileName;
-    if (message.fileSize !== undefined) data.fileSize = message.fileSize;
+    if (message.fileName) data.fileName = message.fileName.slice(0, 256);
+    if (message.fileSize !== undefined) data.fileSize = Math.max(0, Number(message.fileSize) || 0);
+    if (message.storagePath) data.storagePath = message.storagePath.slice(0, 500);
+    if (message.mimeType) data.mimeType = message.mimeType.slice(0, 150);
     if (message.voiceAudio) data.voiceAudio = message.voiceAudio;
     if (message.voiceDuration !== undefined) data.voiceDuration = message.voiceDuration;
     if (message.replyTo) data.replyTo = message.replyTo;
@@ -88,6 +90,8 @@ export function subscribeConversationMessages(
               mediaType: d.mediaType,
               fileName: d.fileName,
               fileSize: typeof d.fileSize === 'number' ? d.fileSize : undefined,
+              storagePath: d.storagePath,
+              mimeType: d.mimeType,
               voiceAudio: d.voiceAudio,
               voiceDuration: d.voiceDuration,
               reactions: d.reactions || {},
@@ -148,6 +152,8 @@ export function subscribeAllMessagesRealtime(
               mediaType: d.mediaType,
               fileName: d.fileName,
               fileSize: typeof d.fileSize === 'number' ? d.fileSize : undefined,
+              storagePath: d.storagePath,
+              mimeType: d.mimeType,
               voiceAudio: d.voiceAudio,
               voiceDuration: d.voiceDuration,
               reactions: d.reactions || {},
@@ -266,6 +272,8 @@ export async function updateMessageMediaRealtime(
     mediaType?: 'image' | 'video' | 'file' | 'audio';
     fileName?: string;
     fileSize?: number;
+    storagePath?: string;
+    mimeType?: string;
     voiceAudio?: string;
     voiceDuration?: number;
     status?: 'sending' | 'sent' | 'delivered' | 'read';
@@ -274,10 +282,12 @@ export async function updateMessageMediaRealtime(
   const path = `messages/${messageId}`;
   try {
     const clean: Record<string, any> = {};
-    if (updates.mediaUrl) clean.mediaUrl = updates.mediaUrl;
+    if (updates.mediaUrl) clean.mediaUrl = updates.mediaUrl.slice(0, 1000000);
     if (updates.mediaType) clean.mediaType = updates.mediaType;
-    if (updates.fileName) clean.fileName = updates.fileName;
-    if (updates.fileSize !== undefined) clean.fileSize = updates.fileSize;
+    if (updates.fileName) clean.fileName = updates.fileName.slice(0, 256);
+    if (updates.fileSize !== undefined) clean.fileSize = Math.max(0, Number(updates.fileSize) || 0);
+    if (updates.storagePath) clean.storagePath = updates.storagePath.slice(0, 500);
+    if (updates.mimeType) clean.mimeType = updates.mimeType.slice(0, 150);
     if (updates.voiceAudio) clean.voiceAudio = updates.voiceAudio;
     if (updates.voiceDuration !== undefined) clean.voiceDuration = updates.voiceDuration;
     clean.status = updates.status === 'sending' ? 'sent' : (updates.status || 'sent');

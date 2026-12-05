@@ -1,11 +1,13 @@
 import React from 'react';
 import { 
   Bell, 
+  BellRing,
   Check, 
   X, 
   Users, 
   MessageSquare, 
   UserCheck, 
+  UserPlus,
   UserX, 
   Clock, 
   CheckCheck 
@@ -19,6 +21,8 @@ interface NotificationDropdownProps {
   notifications: InAppNotification[];
   currentUserId: string;
   onSelectNotification: (notif: InAppNotification) => void;
+  notificationPermission?: NotificationPermission | 'unsupported';
+  onEnableDeviceAlerts?: () => void;
 }
 
 export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
@@ -27,6 +31,8 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   notifications,
   currentUserId,
   onSelectNotification,
+  notificationPermission,
+  onEnableDeviceAlerts,
 }) => {
   if (!isOpen) return null;
 
@@ -75,13 +81,30 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
           )}
         </div>
 
+        {/* Mobile Device Alert Opt-in */}
+        {notificationPermission === 'default' && onEnableDeviceAlerts && (
+          <div className="px-3.5 py-2.5 bg-blue-950/40 border-b border-blue-800/40 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] text-blue-200 min-w-0">
+              <BellRing className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <span className="truncate">Get mobile alerts on data reconnect</span>
+            </div>
+            <button
+              type="button"
+              onClick={onEnableDeviceAlerts}
+              className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-[10px] font-semibold shrink-0 transition-colors"
+            >
+              Enable
+            </button>
+          </div>
+        )}
+
         {/* Notifications List */}
         <div className="max-h-80 overflow-y-auto divide-y divide-slate-800/60">
           {notifications.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
               <Bell className="w-8 h-8 mx-auto text-slate-600 mb-2 opacity-50" />
               <p className="font-medium text-slate-400">No notifications yet</p>
-              <p className="text-[11px] mt-0.5">You will receive alerts here for messages, invitations, and group requests.</p>
+              <p className="text-[11px] mt-0.5">You will receive alerts here for messages, contact requests, and group invitations.</p>
             </div>
           ) : (
             notifications.map((notif) => {
@@ -104,6 +127,8 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                     {notif.type === 'join_request' && <Clock className="w-4 h-4 text-amber-400" />}
                     {notif.type === 'request_approved' && <UserCheck className="w-4 h-4 text-emerald-400" />}
                     {notif.type === 'request_rejected' && <UserX className="w-4 h-4 text-red-400" />}
+                    {notif.type === 'contact_request' && <UserPlus className="w-4 h-4 text-emerald-400" />}
+                    {notif.type === 'contact_accepted' && <UserCheck className="w-4 h-4 text-blue-400" />}
                     {notif.type === 'message' && <MessageSquare className="w-4 h-4 text-blue-400" />}
                   </div>
 

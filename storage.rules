@@ -14,10 +14,12 @@ service firebase.storage {
       allow delete: if request.auth == null || request.auth.uid == userId;
     }
 
-    // Chat Media: Images, Videos, Voice Notes, and File Attachments (up to 100MB)
+    // Chat Media: Images, Videos, Voice Notes, and Large Document Attachments (up to 250MB)
     match /chat_media/{conversationId}/{allPaths=**} {
       allow read: if true;
-      allow write: if request.resource.size < 100 * 1024 * 1024;
+      allow write: if request.resource != null
+                   && request.resource.size > 0
+                   && request.resource.size <= 250 * 1024 * 1024;
       allow delete: if true;
     }
   }

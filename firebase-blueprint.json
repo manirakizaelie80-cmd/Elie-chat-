@@ -190,6 +190,19 @@
           "type": "array",
           "description": "List of user IDs with administrative privileges in this group",
           "items": { "type": "string", "maxLength": 128 }
+        },
+        "activeCall": {
+          "type": "object",
+          "description": "Optional active live stage call metadata for group rooms",
+          "properties": {
+            "callId": { "type": "string", "maxLength": 128 },
+            "callType": { "type": "string", "enum": ["audio", "video"] },
+            "startedAt": { "type": "number" },
+            "participants": {
+              "type": "array",
+              "items": { "type": "string", "maxLength": 128 }
+            }
+          }
         }
       },
       "required": ["id", "name", "type", "createdById", "createdAt"]
@@ -257,6 +270,16 @@
         "fileSize": {
           "type": "number",
           "description": "File size in bytes"
+        },
+        "storagePath": {
+          "type": "string",
+          "description": "Firebase Storage object path for resumable large document management",
+          "maxLength": 500
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Accurate MIME content type for documents and media playback",
+          "maxLength": 150
         },
         "voiceAudio": {
           "type": "string",

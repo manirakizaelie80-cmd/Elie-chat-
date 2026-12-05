@@ -19,7 +19,15 @@ export const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun2.l.google.com:19302' },
   { urls: 'stun:stun3.l.google.com:19302' },
   { urls: 'stun:stun4.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
 ];
+
+export type CallConnectionState =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'failed';
 
 export interface ActiveWebRTCSession {
   callId: string;
@@ -27,9 +35,112 @@ export interface ActiveWebRTCSession {
   cleanup: () => void;
 }
 
+function createConfiguredPeerConnection(): RTCPeerConnection {
+  return new RTCPeerConnection({
+    iceServers: ICE_SERVERS,
+    iceCandidatePoolSize: 10,
+    bundlePolicy: 'max-bundle',
+    rtcpMuxPolicy: 'require',
+  });
+}
+
+function attachRemoteTrackHandler(
+  pc: RTCPeerConnection,
+  remoteStream: MediaStream,
+  onRemoteStream: (stream: MediaStream) => void
+) {
+  pc.ontrack = (event) => {
+    const incomingStream = event.streams && event.streams[0];
+    if (incomingStream) {
+      incomingStream.getTracks().forEach((track) => {
+        if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
+          remoteStream.addTrack(track);
+        }
+      });
+    } else if (event.track) {
+      if (!remoteStream.getTracks().some((t) => t.id === event.track.id)) {
+        remoteStream.addTrack(event.track);
+      }
+    }
+    // Always emit a fresh MediaStream wrapper so React video/audio elements re-bind new tracks
+    onRemoteStream(new MediaStream(remoteStream.getTracks()));
+  };
+}
+
+function attachConnectionRecovery(
+  pc: RTCPeerConnection,
+  onConnectionStateChange?: (state: CallConnectionState) => void
+): () => void {
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const notify = (state: CallConnectionState) => {
+    onConnectionStateChange?.(state);
+  };
+
+  const tryIceRestart = () => {
+    if (pc.signalingState === 'closed') return;
+    try {
+      if (typeof pc.restartIce === 'function') {
+        pc.restartIce();
+      }
+    } catch {
+      // ignore if unsupported
+    }
+  };
+
+  const handleStateUpdate = () => {
+    const ice = pc.iceConnectionState;
+    const conn = pc.connectionState;
+
+    if (conn === 'connected' || ice === 'connected' || ice === 'completed') {
+      if (restartTimer) {
+        clearTimeout(restartTimer);
+        restartTimer = null;
+      }
+      notify('connected');
+    } else if (conn === 'failed' || ice === 'failed') {
+      notify('reconnecting');
+      tryIceRestart();
+    } else if (ice === 'disconnected') {
+      notify('reconnecting');
+      if (!restartTimer) {
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          if (pc.iceConnectionState === 'disconnected' && navigator.onLine) {
+            tryIceRestart();
+          }
+        }, 1800);
+      }
+    } else if (conn === 'closed' || ice === 'closed') {
+      notify('disconnected');
+    } else {
+      notify('connecting');
+    }
+  };
+
+  pc.oniceconnectionstatechange = handleStateUpdate;
+  pc.onconnectionstatechange = handleStateUpdate;
+
+  const handleOnline = () => {
+    if (pc.signalingState !== 'closed' && pc.iceConnectionState !== 'connected') {
+      notify('reconnecting');
+      tryIceRestart();
+    }
+  };
+  window.addEventListener('online', handleOnline);
+
+  return () => {
+    if (restartTimer) clearTimeout(restartTimer);
+    pc.oniceconnectionstatechange = null;
+    pc.onconnectionstatechange = null;
+    window.removeEventListener('online', handleOnline);
+  };
+}
+
 export function subscribeIncomingCalls(
   currentUserId: string,
-  onIncomingCall: (call: CallSession) => void
+  onIncomingCall: (call: CallSession) => void,
+  onCallCancelled?: (callId: string) => void
 ): () => void {
   const path = 'calls';
   try {
@@ -63,6 +174,8 @@ export function subscribeIncomingCalls(
                 createdAt: data.createdAt,
               });
             }
+          } else if (change.type === 'removed') {
+            onCallCancelled?.(change.doc.id);
           }
         });
       },
@@ -87,6 +200,7 @@ export async function startOutgoingCall(params: {
   localStream: MediaStream;
   onRemoteStream: (stream: MediaStream) => void;
   onCallStateChange: (status: CallSession['status']) => void;
+  onConnectionStateChange?: (state: CallConnectionState) => void;
   onCallEnded: () => void;
 }): Promise<ActiveWebRTCSession> {
   const {
@@ -98,33 +212,44 @@ export async function startOutgoingCall(params: {
     localStream,
     onRemoteStream,
     onCallStateChange,
+    onConnectionStateChange,
     onCallEnded,
   } = params;
 
-  const pc = new RTCPeerConnection({
-    iceServers: ICE_SERVERS,
-  });
-
+  const pc = createConfiguredPeerConnection();
   const remoteStream = new MediaStream();
+  let remoteDescriptionReady = false;
+  const pendingCandidates: RTCIceCandidateInit[] = [];
 
-  // Add all local audio & video tracks to PeerConnection
   localStream.getTracks().forEach((track) => {
     pc.addTrack(track, localStream);
   });
 
-  // Handle incoming remote tracks
-  pc.ontrack = (event) => {
-    event.streams[0].getTracks().forEach((track) => {
-      remoteStream.addTrack(track);
-    });
-    onRemoteStream(remoteStream);
+  attachRemoteTrackHandler(pc, remoteStream, onRemoteStream);
+  const cleanupRecovery = attachConnectionRecovery(pc, onConnectionStateChange);
+
+  const addOrQueueCandidate = async (candidateInit: RTCIceCandidateInit) => {
+    if (pc.signalingState === 'closed') return;
+    if (remoteDescriptionReady && pc.remoteDescription) {
+      await pc.addIceCandidate(new RTCIceCandidate(candidateInit)).catch(() => {});
+    } else {
+      pendingCandidates.push(candidateInit);
+    }
+  };
+
+  const flushPendingCandidates = async () => {
+    while (pendingCandidates.length > 0 && pc.signalingState !== 'closed') {
+      const next = pendingCandidates.shift();
+      if (next) {
+        await pc.addIceCandidate(new RTCIceCandidate(next)).catch(() => {});
+      }
+    }
   };
 
   const callDocRef = doc(db, 'calls', callId);
   const callerCandidatesCol = collection(db, 'calls', callId, 'callerCandidates');
   const receiverCandidatesCol = collection(db, 'calls', callId, 'receiverCandidates');
 
-  // Push local ICE candidates to Firestore callerCandidates collection
   pc.onicecandidate = async (event) => {
     if (event.candidate) {
       try {
@@ -134,21 +259,23 @@ export async function startOutgoingCall(params: {
           sdpMLineIndex: event.candidate.sdpMLineIndex,
           createdAt: Date.now(),
         });
-      } catch (e) {
+      } catch {
         // ignore transient candidate error
       }
     }
   };
 
-  // Generate SDP offer
-  const offerDescription = await pc.createOffer();
+  const offerDescription = await pc.createOffer({
+    offerToReceiveAudio: true,
+    offerToReceiveVideo: type === 'video',
+  });
   await pc.setLocalDescription(offerDescription);
 
   const callData: Record<string, any> = {
     id: callId,
     callerId: caller.id,
     callerName: caller.name,
-    callerAvatar: caller.avatar || '',
+    callerAvatar: (caller.avatar || '').slice(0, 1000),
     receiverId,
     isGroup,
     type,
@@ -163,9 +290,10 @@ export async function startOutgoingCall(params: {
   await setDoc(callDocRef, callData);
 
   let hasSetRemoteAnswer = false;
+  let isCleanedUp = false;
 
-  // Listen for call document status changes (e.g. accepted, rejected, ended)
   const unsubscribeCall = onSnapshot(callDocRef, async (snapshot) => {
+    if (isCleanedUp) return;
     const data = snapshot.data();
     if (!data) return;
 
@@ -174,6 +302,8 @@ export async function startOutgoingCall(params: {
       const answerDescription = new RTCSessionDescription(data.answer);
       if (pc.signalingState !== 'closed') {
         await pc.setRemoteDescription(answerDescription);
+        remoteDescriptionReady = true;
+        await flushPendingCandidates();
         onCallStateChange('accepted');
       }
     } else if (data.status === 'rejected') {
@@ -187,26 +317,28 @@ export async function startOutgoingCall(params: {
     }
   });
 
-  // Listen for receiver's ICE candidates
   const unsubscribeCandidates = onSnapshot(receiverCandidatesCol, (snapshot) => {
+    if (isCleanedUp) return;
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'added') {
         const data = change.doc.data();
         if (data && data.candidate && pc.signalingState !== 'closed') {
-          const candidate = new RTCIceCandidate({
+          addOrQueueCandidate({
             candidate: data.candidate,
             sdpMid: data.sdpMid,
             sdpMLineIndex: data.sdpMLineIndex,
           });
-          pc.addIceCandidate(candidate).catch(() => {});
         }
       }
     });
   });
 
   const cleanup = () => {
+    if (isCleanedUp) return;
+    isCleanedUp = true;
     unsubscribeCall();
     unsubscribeCandidates();
+    cleanupRecovery();
     pc.ontrack = null;
     pc.onicecandidate = null;
     if (pc.signalingState !== 'closed') {
@@ -227,32 +359,46 @@ export async function answerIncomingCall(params: {
   localStream: MediaStream;
   onRemoteStream: (stream: MediaStream) => void;
   onCallStateChange: (status: CallSession['status']) => void;
+  onConnectionStateChange?: (state: CallConnectionState) => void;
   onCallEnded: () => void;
 }): Promise<ActiveWebRTCSession> {
   const {
     callId,
-    answeringUser,
     localStream,
     onRemoteStream,
     onCallStateChange,
+    onConnectionStateChange,
     onCallEnded,
   } = params;
 
-  const pc = new RTCPeerConnection({
-    iceServers: ICE_SERVERS,
-  });
-
+  const pc = createConfiguredPeerConnection();
   const remoteStream = new MediaStream();
+  let remoteDescriptionReady = false;
+  const pendingCandidates: RTCIceCandidateInit[] = [];
 
   localStream.getTracks().forEach((track) => {
     pc.addTrack(track, localStream);
   });
 
-  pc.ontrack = (event) => {
-    event.streams[0].getTracks().forEach((track) => {
-      remoteStream.addTrack(track);
-    });
-    onRemoteStream(remoteStream);
+  attachRemoteTrackHandler(pc, remoteStream, onRemoteStream);
+  const cleanupRecovery = attachConnectionRecovery(pc, onConnectionStateChange);
+
+  const addOrQueueCandidate = async (candidateInit: RTCIceCandidateInit) => {
+    if (pc.signalingState === 'closed') return;
+    if (remoteDescriptionReady && pc.remoteDescription) {
+      await pc.addIceCandidate(new RTCIceCandidate(candidateInit)).catch(() => {});
+    } else {
+      pendingCandidates.push(candidateInit);
+    }
+  };
+
+  const flushPendingCandidates = async () => {
+    while (pendingCandidates.length > 0 && pc.signalingState !== 'closed') {
+      const next = pendingCandidates.shift();
+      if (next) {
+        await pc.addIceCandidate(new RTCIceCandidate(next)).catch(() => {});
+      }
+    }
   };
 
   const callDocRef = doc(db, 'calls', callId);
@@ -268,7 +414,7 @@ export async function answerIncomingCall(params: {
           sdpMLineIndex: event.candidate.sdpMLineIndex,
           createdAt: Date.now(),
         });
-      } catch (e) {
+      } catch {
         // ignore
       }
     }
@@ -278,10 +424,15 @@ export async function answerIncomingCall(params: {
   const callData = callSnap.data();
 
   if (!callData || !callData.offer) {
+    cleanupRecovery();
+    pc.close();
     throw new Error('Call session or SDP offer not found');
   }
 
   await pc.setRemoteDescription(new RTCSessionDescription(callData.offer));
+  remoteDescriptionReady = true;
+  await flushPendingCandidates();
+
   const answerDescription = await pc.createAnswer();
   await pc.setLocalDescription(answerDescription);
 
@@ -295,25 +446,26 @@ export async function answerIncomingCall(params: {
 
   onCallStateChange('accepted');
 
-  // Listen for caller candidates
+  let isCleanedUp = false;
+
   const unsubscribeCandidates = onSnapshot(callerCandidatesCol, (snapshot) => {
+    if (isCleanedUp) return;
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'added') {
         const data = change.doc.data();
         if (data && data.candidate && pc.signalingState !== 'closed') {
-          const candidate = new RTCIceCandidate({
+          addOrQueueCandidate({
             candidate: data.candidate,
             sdpMid: data.sdpMid,
             sdpMLineIndex: data.sdpMLineIndex,
           });
-          pc.addIceCandidate(candidate).catch(() => {});
         }
       }
     });
   });
 
-  // Listen for call termination
   const unsubscribeCall = onSnapshot(callDocRef, (snapshot) => {
+    if (isCleanedUp) return;
     const data = snapshot.data();
     if (!data || data.status === 'ended') {
       onCallStateChange('ended');
@@ -323,8 +475,11 @@ export async function answerIncomingCall(params: {
   });
 
   const cleanup = () => {
+    if (isCleanedUp) return;
+    isCleanedUp = true;
     unsubscribeCall();
     unsubscribeCandidates();
+    cleanupRecovery();
     pc.ontrack = null;
     pc.onicecandidate = null;
     if (pc.signalingState !== 'closed') {
@@ -346,7 +501,7 @@ export async function rejectCallSession(callId: string): Promise<void> {
       status: 'rejected',
       endedAt: Date.now(),
     });
-  } catch (error) {
+  } catch {
     // If not exists or already ended, silently ignore
   }
 }
@@ -358,7 +513,7 @@ export async function endCallSession(callId: string): Promise<void> {
       status: 'ended',
       endedAt: Date.now(),
     });
-  } catch (error) {
+  } catch {
     // Silently ignore if already closed
   }
 }

@@ -11,7 +11,8 @@ import {
   AlertCircle,
   Globe2,
   Bell,
-  UserPlus
+  UserPlus,
+  WifiOff
 } from 'lucide-react';
 import { User, ViewTab, ActiveCall, InAppNotification } from '../types';
 import { NotificationDropdown } from './NotificationDropdown';
@@ -33,6 +34,8 @@ interface TopNavProps {
   onSelectNotification?: (notif: InAppNotification) => void;
   onOpenAllContacts?: () => void;
   contactsCount?: number;
+  notificationPermission?: NotificationPermission | 'unsupported';
+  onEnableDeviceAlerts?: () => void;
 }
 
 export const TopNav: React.FC<TopNavProps> = ({
@@ -51,6 +54,8 @@ export const TopNav: React.FC<TopNavProps> = ({
   onSelectNotification,
   onOpenAllContacts,
   contactsCount,
+  notificationPermission,
+  onEnableDeviceAlerts,
 }) => {
   const ongoingCallsCount = activeCalls.length;
   const [isNotifOpen, setIsNotifOpen] = useState(false);
@@ -93,8 +98,8 @@ export const TopNav: React.FC<TopNavProps> = ({
             </div>
           ) : (
             <div className="flex items-center gap-1.5">
-              <AlertCircle className="w-3.5 h-3.5 text-amber-400 animate-spin" />
-              <span className="text-amber-300">Connecting...</span>
+              <WifiOff className="w-3.5 h-3.5 text-amber-400" />
+              <span className="text-amber-300 font-medium">Offline</span>
             </div>
           )}
         </div>
@@ -223,6 +228,8 @@ export const TopNav: React.FC<TopNavProps> = ({
               onSelectNotification={(notif) => {
                 if (onSelectNotification) onSelectNotification(notif);
               }}
+              notificationPermission={notificationPermission}
+              onEnableDeviceAlerts={onEnableDeviceAlerts}
             />
           )}
         </div>

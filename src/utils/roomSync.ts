@@ -22,7 +22,9 @@ export async function saveRoomRealtime(room: Room): Promise<void> {
     if (room.requiresApproval !== undefined) data.requiresApproval = room.requiresApproval;
     if (room.memberIds && Array.isArray(room.memberIds)) data.memberIds = room.memberIds;
     if (room.adminIds && Array.isArray(room.adminIds)) data.adminIds = room.adminIds;
-    if (room.activeCall) data.activeCall = room.activeCall;
+    if (room.activeCall !== undefined) {
+      data.activeCall = room.activeCall;
+    }
 
     await setDoc(doc(db, 'rooms', room.id), data, { merge: true });
   } catch (error) {

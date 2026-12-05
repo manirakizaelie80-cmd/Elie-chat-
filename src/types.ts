@@ -79,6 +79,8 @@ export interface Message {
   mediaType?: 'image' | 'video' | 'file' | 'audio';
   fileName?: string;
   fileSize?: number;
+  storagePath?: string;
+  mimeType?: string;
   voiceAudio?: string;
   voiceDuration?: number;
   reactions: Record<string, string[]>;
@@ -113,7 +115,7 @@ export interface Room {
     callType: 'audio' | 'video';
     startedAt: number;
     participants: string[];
-  };
+  } | null;
 }
 
 export interface GroupInvitation {

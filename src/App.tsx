@@ -625,6 +625,8 @@ export default function App() {
   // Mobile Data / Network Offline-to-Online Detection & Missed Messages / Contact Requests Alert
   const wasOfflineRef = useRef<boolean>(false);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHiddenAtRef = useRef<number>(0);
+  const startupSummaryShownForUserRef = useRef<string | null>(null);
 
   const evaluateMissedItemsAfterReconnect = useCallback(() => {
     const counts = unreadCountsRef.current;
@@ -684,6 +686,31 @@ export default function App() {
     }).catch(() => {});
   }, []);
 
+  // Run a one-time post-sync check once initial unread messages or contact requests load over mobile data
+  useEffect(() => {
+    if (startupSummaryShownForUserRef.current === currentUser.id) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    const totalUnread = Object.values(unreadCounts).reduce((sum, c) => sum + c, 0);
+    const hasPendingItems =
+      totalUnread > 0 || incomingContactRequests.length > 0 || pendingInvitations.length > 0;
+
+    if (!hasPendingItems) return;
+
+    const startupTimer = setTimeout(() => {
+      startupSummaryShownForUserRef.current = currentUser.id;
+      evaluateMissedItemsAfterReconnect();
+    }, 600);
+
+    return () => clearTimeout(startupTimer);
+  }, [
+    currentUser.id,
+    unreadCounts,
+    incomingContactRequests.length,
+    pendingInvitations.length,
+    evaluateMissedItemsAfterReconnect,
+  ]);
+
   useEffect(() => {
     const handleOffline = () => {
       wasOfflineRef.current = true;
@@ -706,10 +733,19 @@ export default function App() {
     };
 
     const handleVisibilityChange = () => {
-      if (!document.hidden && navigator.onLine) {
+      if (document.hidden) {
+        lastHiddenAtRef.current = Date.now();
+        return;
+      }
+
+      if (navigator.onLine) {
         setIsConnected(true);
         enableNetwork(db).catch(() => {});
-        if (wasOfflineRef.current) {
+        const wasBackgroundedLong =
+          lastHiddenAtRef.current > 0 && Date.now() - lastHiddenAtRef.current > 15000;
+        lastHiddenAtRef.current = 0;
+
+        if (wasOfflineRef.current || wasBackgroundedLong) {
           wasOfflineRef.current = false;
           if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
           reconnectTimerRef.current = setTimeout(() => {

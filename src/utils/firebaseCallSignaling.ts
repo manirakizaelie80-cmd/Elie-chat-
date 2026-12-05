@@ -290,21 +290,42 @@ export async function startOutgoingCall(params: {
   await setDoc(callDocRef, callData);
 
   let hasSetRemoteAnswer = false;
+  let lastAnswerSdp = '';
   let isCleanedUp = false;
+
+  pc.onnegotiationneeded = async () => {
+    if (!hasSetRemoteAnswer || isCleanedUp || pc.signalingState !== 'stable') return;
+    try {
+      const restartOffer = await pc.createOffer({ iceRestart: true });
+      await pc.setLocalDescription(restartOffer);
+      await updateDoc(callDocRef, {
+        offer: {
+          type: restartOffer.type,
+          sdp: restartOffer.sdp,
+        },
+      });
+    } catch {
+      // ignore transient renegotiation error
+    }
+  };
 
   const unsubscribeCall = onSnapshot(callDocRef, async (snapshot) => {
     if (isCleanedUp) return;
     const data = snapshot.data();
     if (!data) return;
 
-    if (data.status === 'accepted' && data.answer && !hasSetRemoteAnswer) {
+    if (data.status === 'accepted' && data.answer?.sdp && data.answer.sdp !== lastAnswerSdp) {
+      const isInitialAnswer = !hasSetRemoteAnswer;
       hasSetRemoteAnswer = true;
+      lastAnswerSdp = data.answer.sdp;
       const answerDescription = new RTCSessionDescription(data.answer);
-      if (pc.signalingState !== 'closed') {
-        await pc.setRemoteDescription(answerDescription);
+      if (pc.signalingState === 'have-local-offer') {
+        await pc.setRemoteDescription(answerDescription).catch(() => {});
         remoteDescriptionReady = true;
         await flushPendingCandidates();
-        onCallStateChange('accepted');
+        if (isInitialAnswer) {
+          onCallStateChange('accepted');
+        }
       }
     } else if (data.status === 'rejected') {
       onCallStateChange('rejected');
@@ -341,6 +362,7 @@ export async function startOutgoingCall(params: {
     cleanupRecovery();
     pc.ontrack = null;
     pc.onicecandidate = null;
+    pc.onnegotiationneeded = null;
     if (pc.signalingState !== 'closed') {
       pc.close();
     }
@@ -447,6 +469,7 @@ export async function answerIncomingCall(params: {
   onCallStateChange('accepted');
 
   let isCleanedUp = false;
+  let lastOfferSdp = callData.offer.sdp || '';
 
   const unsubscribeCandidates = onSnapshot(callerCandidatesCol, (snapshot) => {
     if (isCleanedUp) return;
@@ -464,13 +487,34 @@ export async function answerIncomingCall(params: {
     });
   });
 
-  const unsubscribeCall = onSnapshot(callDocRef, (snapshot) => {
+  const unsubscribeCall = onSnapshot(callDocRef, async (snapshot) => {
     if (isCleanedUp) return;
     const data = snapshot.data();
     if (!data || data.status === 'ended') {
       onCallStateChange('ended');
       cleanup();
       onCallEnded();
+      return;
+    }
+
+    // Handle ICE-restart offer updates if caller switches mobile/Wi-Fi networks
+    if (data.offer?.sdp && data.offer.sdp !== lastOfferSdp && pc.signalingState !== 'closed') {
+      lastOfferSdp = data.offer.sdp;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+        remoteDescriptionReady = true;
+        await flushPendingCandidates();
+        const restartAnswer = await pc.createAnswer();
+        await pc.setLocalDescription(restartAnswer);
+        await updateDoc(callDocRef, {
+          answer: {
+            type: restartAnswer.type,
+            sdp: restartAnswer.sdp,
+          },
+        });
+      } catch {
+        // ignore transient renegotiation error
+      }
     }
   });
 

@@ -736,8 +736,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         <div className="absolute inset-0 z-50 bg-blue-950/85 backdrop-blur-sm border-2 border-dashed border-blue-400 flex flex-col items-center justify-center pointer-events-none animate-in fade-in duration-150">
           <div className="p-5 rounded-2xl bg-blue-900/70 border border-blue-500/50 text-blue-200 flex flex-col items-center gap-2 shadow-2xl">
             <ImageIcon className="w-10 h-10 text-blue-400 animate-bounce" />
-            <p className="text-base font-bold text-white">Drop photos or files here</p>
-            <p className="text-xs text-blue-300">Instant microsecond upload & preview</p>
+            <p className="text-base font-bold text-white">{strings.dropFilesHere}</p>
+            <p className="text-xs text-blue-300">{strings.instantUploadHint}</p>
           </div>
         </div>
       )}
@@ -810,12 +810,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               </h2>
               {isRoom && currentRoom?.isPrivate && (
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700 flex items-center gap-0.5 shrink-0">
-                  <Lock className="w-2.5 h-2.5" /> Private
+                  <Lock className="w-2.5 h-2.5" /> {strings.privateLabel}
                 </span>
               )}
               {isRoom && currentRoom?.isCustomGroup && (
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 font-semibold border border-purple-500/30 shrink-0">
-                  Group
+                  {strings.groupLabel}
                 </span>
               )}
               {!isRoom && directUser?.location && (
@@ -833,21 +833,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   {currentRoom?.type === 'voice-video' && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-emerald-400 font-medium">Live Stage</span>
+                      <span className="text-emerald-400 font-medium">{strings.liveStage}</span>
                     </>
                   )}
                 </>
               ) : directUser ? (
                 <div className="flex items-center gap-1 truncate">
                   {directUser.status === 'online' ? (
-                    <span className="text-emerald-400 font-medium flex items-center gap-1">
+                    <span className="text-emerald-400 font-medium flex items-center gap-1 capitalize">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                      Online
+                      {strings.online}
                     </span>
                   ) : directUser.status === 'in-call' ? (
-                    <span className="text-purple-400 font-medium">In Call</span>
+                    <span className="text-purple-400 font-medium">{strings.inCall}</span>
                   ) : directUser.status === 'away' ? (
-                    <span className="text-amber-400">Away</span>
+                    <span className="text-amber-400">{strings.away}</span>
                   ) : (
                     <span className="text-slate-500">
                       {formatLastSeen(directUser.lastSeen)}
@@ -958,14 +958,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               onClick={() => onRespondInvitation(pendingInvitation, false)}
               className="px-3 py-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg font-medium transition-colors"
             >
-              Decline
+              {strings.decline}
             </button>
             <button
               onClick={() => onRespondInvitation(pendingInvitation, true)}
               className="px-4 py-1.5 bg-purple-600 hover:bg-purple-500 text-white rounded-lg font-bold shadow-md transition-all flex items-center gap-1.5"
             >
               <Check className="w-3.5 h-3.5" />
-              <span>Approve & Join</span>
+              <span>{strings.approveAndJoin}</span>
             </button>
           </div>
         </div>
@@ -980,7 +980,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
             <div className="max-w-md space-y-2">
               <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-950/60 border border-purple-500/40 text-[11px] text-purple-300 font-semibold mb-1">
-                <Lock className="w-3 h-3" /> Private Group
+                <Lock className="w-3 h-3" /> {strings.privateGroup}
               </div>
               <h3 className="text-base sm:text-lg font-bold text-white">{currentRoom?.name}</h3>
               <p className="text-xs text-slate-400 leading-relaxed">
@@ -994,7 +994,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             {hasPendingJoinRequest ? (
               <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-950/40 border border-amber-500/30 text-amber-300 text-xs font-medium">
                 <Clock className="w-4 h-4 animate-pulse text-amber-400 shrink-0" />
-                <span>Your join request is pending review by an authorized administrator.</span>
+                <span>{strings.pendingReview}</span>
               </div>
             ) : onRequestJoinGroup && currentRoom ? (
               <button
@@ -1002,7 +1002,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-600/20 flex items-center gap-2 transition-all cursor-pointer"
               >
                 <UserPlus className="w-4 h-4" />
-                <span>Request to Join Group</span>
+                <span>{strings.requestToJoin}</span>
               </button>
             ) : null}
           </div>
@@ -1642,7 +1642,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 <div className="flex items-center gap-1.5 text-red-400 text-xs font-semibold shrink-0">
                   <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping" />
                   <span className="tabular-nums">0:{recordingDuration.toString().padStart(2, '0')}</span>
-                  <span className="text-[11px] text-red-300/80 font-normal hidden sm:inline">· Live Mic</span>
+                  <span className="text-[11px] text-red-300/80 font-normal hidden sm:inline">· {strings.liveMic}</span>
                 </div>
 
                 {/* Live Real-Time Audio Spectrum Waveform Visualizer */}
@@ -1661,18 +1661,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 <button
                   onClick={() => stopVoiceRecording(false)}
                   className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium flex items-center gap-1 transition-colors"
-                  title="Discard voice recording"
+                  title={strings.discard}
                 >
                   <Trash2 className="w-3.5 h-3.5 text-slate-400" />
-                  <span className="hidden sm:inline">Discard</span>
+                  <span className="hidden sm:inline">{strings.discard}</span>
                 </button>
                 <button
                   onClick={() => stopVoiceRecording(true)}
                   className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-red-900/40 active:scale-95 transition-all"
-                  title="Send voice note immediately in microseconds"
+                  title={strings.sendVoice}
                 >
                   <Send className="w-3.5 h-3.5 fill-current" />
-                  <span>Send Voice</span>
+                  <span>{strings.sendVoice}</span>
                 </button>
               </div>
             </div>

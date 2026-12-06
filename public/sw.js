@@ -1,10 +1,24 @@
-// Lightweight Service Worker for Elie Chat Mobile Notifications & Offline Shell
-self.addEventListener('install', (event) => {
+// Lightweight Service Worker for Elie Chat Mobile Notifications & Fresh Asset Delivery
+const SW_VERSION = 'elie-chat-v3';
+
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    (async () => {
+      if ('caches' in self) {
+        const cacheNames = await caches.keys();
+        await Promise.all(
+          cacheNames
+            .filter((name) => name !== SW_VERSION)
+            .map((name) => caches.delete(name))
+        );
+      }
+      await self.clients.claim();
+    })()
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {

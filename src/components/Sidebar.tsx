@@ -367,7 +367,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center justify-between text-xs font-semibold text-emerald-400 mb-2">
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-              Live Calls In Progress
+              {strings.liveCallsInProgress}
             </span>
           </div>
           <div className="space-y-1.5">
@@ -385,7 +385,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="truncate mr-2">
                     <p className="font-medium text-slate-200 truncate">{title}</p>
                     <p className="text-[11px] text-slate-400">
-                      {call.participants.length} in call · {call.type === 'video' ? 'Video' : 'Voice'}
+                      {call.participants.length} · {call.type === 'video' ? strings.videoCall : strings.voiceCall}
                     </p>
                   </div>
                   {isGroup && (
@@ -399,7 +399,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       }}
                       className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-md text-[11px] font-semibold whitespace-nowrap transition-colors"
                     >
-                      Join
+                      {strings.join}
                     </button>
                   )}
                 </div>
@@ -532,28 +532,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {/* Creator badge */}
                       {isCreator && (
                         <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-500/25 text-purple-300 font-bold border border-purple-500/40">
-                          Owner
+                          {strings.owner}
                         </span>
                       )}
 
                       {/* Invited badge */}
                       {isInvited && !isMember && (
                         <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-500/25 text-amber-300 font-bold border border-amber-500/40 animate-pulse">
-                          Invited
+                          {strings.invited}
                         </span>
                       )}
 
                       {/* Joined member badge */}
                       {!isCreator && isMember && room.isCustomGroup && (
                         <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
-                          Joined
+                          {strings.joined}
                         </span>
                       )}
 
                       {/* Privacy indicator for non-members */}
                       {room.isPrivate && !isMember && !isInvited && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-amber-400 border border-amber-500/30 flex items-center gap-0.5">
-                          <Lock className="w-2.5 h-2.5" /> Request
+                          <Lock className="w-2.5 h-2.5" /> {strings.request}
                         </span>
                       )}
 
@@ -747,17 +747,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <div className="text-[10px] text-slate-400 truncate flex items-center gap-1">
                           {isCreator && (
                             <span className="text-purple-400 font-semibold flex items-center gap-0.5">
-                              👑 Owner
+                              👑 {strings.owner}
                             </span>
                           )}
                           {!isCreator && isMember && (
                             <span className="text-emerald-400 font-medium">
-                              👥 Member ({room.memberIds?.length || 1})
+                              👥 {strings.member} ({room.memberIds?.length || 1})
                             </span>
                           )}
                           {isInvited && !isMember && (
                             <span className="text-amber-400 font-semibold animate-pulse">
-                              📨 Invited · Full chat access
+                              📨 {strings.invited}
                             </span>
                           )}
                           {room.description && (
@@ -778,7 +778,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
                       {isInvited && !isMember && (
                         <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold">
-                          Join
+                          {strings.join}
                         </span>
                       )}
                     </div>
@@ -971,8 +971,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         {/* Online Status / Last Seen Information */}
                         <div className="text-[10px] text-slate-400 truncate flex items-center gap-1">
                           {isOnline ? (
-                            <span className="text-emerald-400 font-medium">
-                              {user.status === 'in-call' ? 'In Call' : 'Online'}
+                            <span className="text-emerald-400 font-medium capitalize">
+                              {user.status === 'in-call' ? strings.inCall : strings.online}
                             </span>
                           ) : (
                             <span className="text-slate-500">

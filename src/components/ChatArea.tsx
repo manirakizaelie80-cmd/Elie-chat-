@@ -34,11 +34,12 @@ import {
   Camera,
   Maximize2
 } from 'lucide-react';
-import { Message, User, Room, GroupInvitation } from '../types';
+import { Message, User, Room, GroupInvitation, AppLanguage } from '../types';
 import { formatLastSeen } from '../utils/userSync';
 import { DEFAULT_AVATAR } from '../utils/photoUpload';
 import { uploadChatMediaWithHandle, uploadChatMedia, formatBytes, detectMediaType } from '../utils/mediaUpload';
 import { getConversationId } from '../utils/messageSync';
+import { t } from '../utils/i18n';
 
 export interface QueuedMediaItem {
   id: string;
@@ -101,6 +102,7 @@ interface ChatAreaProps {
   hasMoreMessages?: boolean;
   onLoadEarlierMessages?: () => void;
   isLoadingEarlier?: boolean;
+  language?: AppLanguage;
 }
 
 const COMMON_EMOJIS = ['👍', '❤️', '😂', '🔥', '🎉', '🚀', '👀'];
@@ -144,7 +146,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   hasMoreMessages = false,
   onLoadEarlierMessages,
   isLoadingEarlier = false,
+  language = 'en',
 }) => {
+  const strings = t(language);
   const isRoom = Boolean(currentRoom);
   const [inputText, setInputText] = useState('');
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
@@ -867,22 +871,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           {isRoom && currentRoom && isRoomMember && onOpenGroupManagement && (
             <button
               onClick={() => onOpenGroupManagement(currentRoom, 'invite')}
-              title="Invite registered users to this group"
+              title={strings.invite}
               className="p-1.5 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 transition-all flex items-center gap-1.5 text-xs font-semibold shadow-sm"
             >
               <UserPlus className="w-3.5 h-3.5 text-blue-400" />
-              <span className="hidden sm:inline">Invite</span>
+              <span className="hidden sm:inline">{strings.invite}</span>
             </button>
           )}
 
           {isRoom && currentRoom && onOpenGroupManagement && (
             <button
               onClick={() => onOpenGroupManagement(currentRoom, 'details')}
-              title="Group settings & members"
+              title={strings.details}
               className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/60 transition-colors flex items-center gap-1 text-xs"
             >
               <Settings className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Details</span>
+              <span className="hidden sm:inline">{strings.details}</span>
             </button>
           )}
 
@@ -908,26 +912,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors whitespace-nowrap animate-pulse"
               >
                 <Radio className="w-3.5 h-3.5" />
-                <span>Join Live Stage</span>
+                <span>{strings.joinLiveStage}</span>
               </button>
             ) : (
               <>
                 <button
                   onClick={() => onStartCall('audio')}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium transition-colors whitespace-nowrap"
-                  title="Start Voice Call"
+                  title={strings.voiceCall}
                 >
                   <Phone className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="hidden sm:inline">Voice Call</span>
+                  <span className="hidden sm:inline">{strings.voiceCall}</span>
                 </button>
 
                 <button
                   onClick={() => onStartCall('video')}
                   className="flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-medium transition-colors whitespace-nowrap"
-                  title="Start Video Call"
+                  title={strings.videoCall}
                 >
                   <Video className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Video Call</span>
+                  <span className="hidden sm:inline">{strings.videoCall}</span>
                 </button>
               </>
             )
@@ -1007,9 +1011,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <div className="w-12 h-12 rounded-full bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-400 mb-2">
               <Users className="w-6 h-6" />
             </div>
-            <p className="font-semibold text-slate-300 text-sm">No messages yet</p>
+            <p className="font-semibold text-slate-300 text-sm">{strings.noMessagesYet}</p>
             <p className="max-w-xs text-slate-400">
-              Send a real-time message, attach an image, record a voice note, or start a voice/video call!
+              {strings.noMessagesHint}
             </p>
           </div>
         ) : (
@@ -1025,11 +1029,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   {isLoadingEarlier ? (
                     <>
                       <Loader2 className="w-3 h-3 animate-spin text-blue-400" />
-                      <span>Loading earlier messages...</span>
+                      <span>{strings.loadingEarlier}</span>
                     </>
                   ) : (
                     <>
-                      <span>↑ Load earlier messages</span>
+                      <span>{strings.loadEarlier}</span>
                     </>
                   )}
                 </button>
@@ -1400,7 +1404,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-ping" />
           <span>
             {typingUsers.map((u) => u.userName).join(', ')}{' '}
-            {typingUsers.length === 1 ? 'is' : 'are'} typing...
+            {typingUsers.length === 1 ? strings.isTyping : strings.areTyping}
           </span>
         </div>
       )}
@@ -1409,7 +1413,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       {replyingTo && (
         <div className="px-4 py-1.5 bg-slate-900 border-t border-slate-800 flex items-center justify-between text-xs text-slate-300">
           <div className="truncate mr-2">
-            <span className="text-slate-500 font-medium">Replying to </span>
+            <span className="text-slate-500 font-medium">{strings.replyingTo} </span>
             <span className="text-blue-400 font-semibold">{replyingTo.senderName}: </span>
             <span className="truncate">{replyingTo.text}</span>
           </div>
@@ -1766,8 +1770,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   onPaste={handlePaste}
                   placeholder={
                     isRoom
-                      ? `Message #${currentRoom?.name}...`
-                      : `Message ${directUser?.name || 'peer'}...`
+                      ? `${strings.messageRoomPlaceholder}${currentRoom?.name || ''}...`
+                      : `${strings.messagePeerPlaceholder}${directUser?.name || 'peer'}...`
                   }
                   rows={1}
                   className="flex-1 bg-transparent text-xs text-slate-200 placeholder-slate-500 resize-none focus:outline-none max-h-28 py-1 leading-relaxed"

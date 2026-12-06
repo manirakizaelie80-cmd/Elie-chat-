@@ -199,3 +199,5 @@ export interface CallSession {
 }
 
 export type ViewTab = 'chats' | 'rooms' | 'direct' | 'world-map' | 'active-calls';
+
+export type AppLanguage = 'en' | 'rw' | 'sw' | 'fr';

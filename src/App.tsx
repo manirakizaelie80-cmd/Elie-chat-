@@ -12,6 +12,7 @@ import { AuthModal } from './components/AuthModal';
 import { GroupManagementModal } from './components/GroupManagementModal';
 import { AddContactModal } from './components/AddContactModal';
 import { AllContactsModal } from './components/AllContactsModal';
+import { MetaAiModal } from './components/MetaAiModal';
 import { 
   User, 
   Room, 
@@ -22,8 +23,10 @@ import {
   GroupInvitation, 
   JoinRequest,
   InAppNotification,
-  ContactRequest
+  ContactRequest,
+  AppLanguage
 } from './types';
+import { getStoredLanguage, saveStoredLanguage, t } from './utils/i18n';
 import { enableNetwork } from 'firebase/firestore';
 import { db, subscribeQuotaStatus, QuotaStatus } from './firebase';
 import { PeerMeshManager } from './utils/peerMesh';
@@ -313,7 +316,20 @@ export default function App() {
   const [isMultiTabOpen, setIsMultiTabOpen] = useState(false);
   const [isAddContactOpen, setIsAddContactOpen] = useState(false);
   const [isAllContactsOpen, setIsAllContactsOpen] = useState(false);
+  const [isMetaAiOpen, setIsMetaAiOpen] = useState(false);
+  const [language, setLanguage] = useState<AppLanguage>(() => getStoredLanguage());
   const [managingGroup, setManagingGroup] = useState<{ room: Room; initialTab?: 'details' | 'invite' | 'requests' | 'invitations' } | null>(null);
+
+  const handleChangeLanguage = useCallback((nextLang: AppLanguage) => {
+    setLanguage(nextLang);
+    saveStoredLanguage(nextLang);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
+
+  const strings = t(language);
 
   // Group Workflow & Notifications
   const [pendingInvitations, setPendingInvitations] = useState<GroupInvitation[]>([]);
@@ -2014,6 +2030,10 @@ export default function App() {
         contactsCount={users.filter((u) => u.id !== currentUser.id).length}
         notificationPermission={notificationPermission}
         onEnableDeviceAlerts={handleEnableDeviceAlerts}
+        language={language}
+        onChangeLanguage={handleChangeLanguage}
+        onOpenMetaAi={() => setIsMetaAiOpen((prev) => !prev)}
+        isMetaAiOpen={isMetaAiOpen}
       />
 
       {/* Offline / Mobile Data Off Banner */}
@@ -2022,7 +2042,7 @@ export default function App() {
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
             <span>
-              <strong>Offline Mode:</strong> Mobile data or Wi-Fi is off. Cached conversations remain visible, and large uploads will auto-resume when data turns back on.
+              <strong>{strings.offlineMode}</strong> {strings.offlineModeDesc}
             </span>
           </div>
         </div>
@@ -2034,23 +2054,23 @@ export default function App() {
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
             <span className="truncate">
-              <strong>Data Reconnected:</strong>{' '}
+              <strong>{strings.dataReconnected}</strong>{' '}
               {reconnectSummary.unreadMessagesCount > 0 && (
                 <span>
-                  {reconnectSummary.unreadMessagesCount} new message{reconnectSummary.unreadMessagesCount > 1 ? 's' : ''}
+                  {reconnectSummary.unreadMessagesCount} {strings.newMessagesCount}
                 </span>
               )}
               {reconnectSummary.unreadMessagesCount > 0 && reconnectSummary.pendingContactRequestsCount > 0 && ' · '}
               {reconnectSummary.pendingContactRequestsCount > 0 && (
                 <span>
-                  {reconnectSummary.pendingContactRequestsCount} new contact request{reconnectSummary.pendingContactRequestsCount > 1 ? 's' : ''}
-                  {reconnectSummary.firstContactRequestSender ? ` (from ${reconnectSummary.firstContactRequestSender})` : ''}
+                  {reconnectSummary.pendingContactRequestsCount} {strings.newContactRequestsCount}
+                  {reconnectSummary.firstContactRequestSender ? ` (${strings.from} ${reconnectSummary.firstContactRequestSender})` : ''}
                 </span>
               )}
               {reconnectSummary.pendingInvitationsCount > 0 && (
                 <span>
                   {(reconnectSummary.unreadMessagesCount > 0 || reconnectSummary.pendingContactRequestsCount > 0) ? ' · ' : ''}
-                  {reconnectSummary.pendingInvitationsCount} group invite{reconnectSummary.pendingInvitationsCount > 1 ? 's' : ''}
+                  {reconnectSummary.pendingInvitationsCount} {strings.groupInvitesCount}
                 </span>
               )}
             </span>
@@ -2074,7 +2094,7 @@ export default function App() {
                 }}
                 className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-semibold transition-colors"
               >
-                View Message
+                {strings.viewMessage}
               </button>
             )}
             {reconnectSummary.pendingContactRequestsCount > 0 && (
@@ -2087,7 +2107,7 @@ export default function App() {
                 }}
                 className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-[11px] font-semibold transition-colors"
               >
-                View Requests
+                {strings.viewRequests}
               </button>
             )}
             {notificationPermission === 'default' && (
@@ -2096,7 +2116,7 @@ export default function App() {
                 onClick={handleEnableDeviceAlerts}
                 className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[11px] font-medium border border-slate-700 transition-colors"
               >
-                Enable Mobile Alerts
+                {strings.enableMobileAlerts}
               </button>
             )}
             <button
@@ -2104,7 +2124,7 @@ export default function App() {
               onClick={() => setReconnectSummary(null)}
               className="text-emerald-300 hover:text-white px-2 py-1 rounded text-[11px] font-medium"
             >
-              Dismiss
+              {strings.dismiss}
             </button>
           </div>
         </div>
@@ -2116,14 +2136,14 @@ export default function App() {
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
             <span>
-              <strong>Free Quota Saver Mode Active:</strong> Daily Firestore read/write limit reached. Your local contacts, rooms, and cached messages remain accessible offline.
+              <strong>{strings.quotaSaver}</strong> {strings.quotaSaverDesc}
             </span>
           </div>
           <button
             onClick={() => setQuotaStatus({ isQuotaExhausted: false, message: '' })}
             className="text-amber-400 hover:text-white px-2.5 py-0.5 rounded text-[11px] font-medium bg-amber-900/50 hover:bg-amber-800 transition-colors shrink-0"
           >
-            Dismiss
+            {strings.dismiss}
           </button>
         </div>
       )}
@@ -2171,6 +2191,7 @@ export default function App() {
           recentChattedContacts={recentChattedContacts}
           onOpenAllContacts={() => setIsAllContactsOpen(true)}
           onOpenProfile={() => setIsProfileModalOpen(true)}
+          language={language}
         />
 
         {/* Main Workspace: World Map or Live Conversation */}
@@ -2235,6 +2256,7 @@ export default function App() {
               hasMoreMessages={filteredMessages.length >= messagePageSize}
               onLoadEarlierMessages={handleLoadEarlierMessages}
               isLoadingEarlier={isLoadingEarlierMessages}
+              language={language}
             />
           </div>
         )}
@@ -2392,6 +2414,24 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Meta AI Information Assistant Drawer (Top-Right Trigger) */}
+      <MetaAiModal
+        isOpen={isMetaAiOpen}
+        onClose={() => setIsMetaAiOpen(false)}
+        language={language}
+        onChangeLanguage={handleChangeLanguage}
+        activeChatTitle={activeDirectUserId ? directUser?.name : currentRoom?.name}
+        onShareToChat={
+          activeDirectUserId || activeRoomId
+            ? (text) => {
+                handleSendMessage({
+                  text: `✨ **Meta AI**\n${text}`,
+                }).catch(console.error);
+              }
+            : undefined
+        }
+      />
     </div>
   );
 }

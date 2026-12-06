@@ -1,8 +1,10 @@
+import 'dotenv/config';
 import express from 'express';
 import { createServer } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -663,6 +665,159 @@ app.get('/api/health', (req, res) => {
     activeCalls: activeCalls.size,
     rooms: rooms.size,
   });
+});
+
+const LANGUAGE_NAMES: Record<string, string> = {
+  en: 'English',
+  rw: 'Kinyarwanda (Ikinyarwanda)',
+  sw: 'Swahili (Kiswahili)',
+  fr: 'French (Français)',
+};
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+// Meta AI Information Finder Endpoint (Server-Side Gemini API + Google Search Grounding)
+app.post('/api/ai/ask', async (req, res) => {
+  try {
+    const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+    const langCode = typeof req.body?.language === 'string' && LANGUAGE_NAMES[req.body.language]
+      ? req.body.language
+      : 'en';
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+
+    if (!rawQuery) {
+      return res.status(400).json({ error: 'Please enter a question or topic to search.' });
+    }
+    if (rawQuery.length > 2000) {
+      return res.status(400).json({ error: 'Question is too long (maximum 2000 characters).' });
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured yet. Please check or set GEMINI_API_KEY in the Settings > Secrets panel.',
+        code: 'API_KEY_MISSING',
+      });
+    }
+
+    const targetLanguageName = LANGUAGE_NAMES[langCode];
+    const systemInstruction = [
+      'You are Meta AI inside Elie Chat, a helpful, accurate information assistant designed to help people find reliable facts, explanations, current news, educational guidance, and local or global information.',
+      `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. Only use another language briefly if the user explicitly asks to translate something.`,
+      'Keep answers clear, well-structured with short paragraphs or bullet points, factual, and easy to read on both desktop and mobile screens.',
+      'When using search results, synthesize the facts clearly and concisely without fabricating details.',
+    ].join(' ');
+
+    const boundedHistory = rawHistory
+      .slice(-8)
+      .filter((item: any) => item && typeof item.text === 'string' && item.text.trim())
+      .map((item: any) => ({
+        role: item.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(item.text).slice(0, 1500) }],
+      }));
+
+    const contents = [
+      ...boundedHistory,
+      { role: 'user', parts: [{ text: rawQuery }] },
+    ];
+
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction,
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+    } catch (searchErr: any) {
+      const errStatus = Number(searchErr?.status || searchErr?.code);
+      const errMsg = String(searchErr?.message || '');
+      if (errStatus === 429 || errMsg.includes('RESOURCE_EXHAUSTED')) {
+        // Free-tier keys may have 0/limited quota for Search grounding; retry with real gemini-4-hydrogen without tool
+        response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+      } else {
+        throw searchErr;
+      }
+    }
+
+    const answer = response.text?.trim();
+    if (!answer) {
+      return res.status(502).json({
+        error: 'The AI did not return a text response. Please try rephrasing your question.',
+      });
+    }
+
+    const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const seenUris = new Set<string>();
+    const sources: Array<{ title: string; uri: string }> = [];
+
+    for (const chunk of rawChunks) {
+      const uri = chunk?.web?.uri;
+      const title = chunk?.web?.title;
+      if (uri && !seenUris.has(uri)) {
+        seenUris.add(uri);
+        sources.push({
+          title: title || uri,
+          uri,
+        });
+        if (sources.length >= 6) break;
+      }
+    }
+
+    return res.json({
+      answer,
+      sources,
+      language: langCode,
+    });
+  } catch (err: any) {
+    console.error('Meta AI endpoint error:', err);
+    const status = Number(err?.status || err?.code) || 500;
+    const message = String(err?.message || 'Failed to retrieve information from AI.');
+
+    if (
+      status === 400 ||
+      status === 403 ||
+      message.includes('API_KEY_INVALID') ||
+      message.includes('PERMISSION_DENIED')
+    ) {
+      return res.status(status === 400 ? 400 : 403).json({
+        error: 'Please check your Gemini API key in the Settings > Secrets panel.',
+        code: 'API_KEY_INVALID',
+      });
+    }
+
+    if (status === 429 || message.includes('RESOURCE_EXHAUSTED')) {
+      return res.status(429).json({
+        error: 'AI request quota reached temporarily. Please wait a moment and try again, or check Settings > Secrets.',
+        code: 'RESOURCE_EXHAUSTED',
+      });
+    }
+
+    return res.status(status >= 400 && status < 600 ? status : 500).json({
+      error: message,
+    });
+  }
 });
 
 // Vite Middleware for Dev or Static files for Prod

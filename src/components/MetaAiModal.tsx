@@ -1,0 +1,494 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  X,
+  Send,
+  Sparkles,
+  ExternalLink,
+  Copy,
+  Check,
+  Trash2,
+  Share2,
+  Loader2,
+  AlertCircle,
+  Globe,
+  Search,
+} from 'lucide-react';
+import { AppLanguage } from '../types';
+import { LANGUAGE_OPTIONS, t } from '../utils/i18n';
+
+export interface MetaAiSource {
+  title: string;
+  uri: string;
+}
+
+export interface MetaAiEntry {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  language: AppLanguage;
+  sources?: MetaAiSource[];
+  timestamp: number;
+}
+
+interface MetaAiModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  language: AppLanguage;
+  onChangeLanguage: (lang: AppLanguage) => void;
+  onShareToChat?: (text: string) => void;
+  activeChatTitle?: string;
+}
+
+const HISTORY_STORAGE_KEY = 'elie_chat_meta_ai_history';
+
+function renderFormattedText(text: string): React.ReactNode {
+  const lines = text.split('\n');
+  return lines.map((line, lineIdx) => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return <div key={lineIdx} className="h-2" />;
+    }
+
+    const parts = line.split(/(\*\*[^*]+\*\*)/g);
+    const renderedParts = parts.map((part, pIdx) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return (
+          <strong key={pIdx} className="font-semibold text-white">
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={pIdx}>{part}</React.Fragment>;
+    });
+
+    const isBullet = /^[-*•]\s+/.test(trimmed);
+    const isNumbered = /^\d+\.\s+/.test(trimmed);
+
+    if (isBullet || isNumbered) {
+      return (
+        <div key={lineIdx} className="pl-2 py-0.5 leading-relaxed text-slate-100">
+          {renderedParts}
+        </div>
+      );
+    }
+
+    return (
+      <p key={lineIdx} className="leading-relaxed text-slate-100">
+        {renderedParts}
+      </p>
+    );
+  });
+}
+
+export const MetaAiModal: React.FC<MetaAiModalProps> = ({
+  isOpen,
+  onClose,
+  language,
+  onChangeLanguage,
+  onShareToChat,
+  activeChatTitle,
+}) => {
+  const strings = t(language);
+  const [entries, setEntries] = useState<MetaAiEntry[]>(() => {
+    try {
+      const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore invalid storage
+    }
+    return [];
+  });
+  const [query, setQuery] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [sharedId, setSharedId] = useState<string | null>(null);
+
+  const feedEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(entries.slice(-30)));
+    } catch {
+      // ignore quota errors
+    }
+  }, [entries]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const focusTimer = setTimeout(() => inputRef.current?.focus(), 80);
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      clearTimeout(focusTimer);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isOpen, onClose, entries.length]);
+
+  if (!isOpen) return null;
+
+  const submitQuestion = async (promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean || isLoading) return;
+
+    setErrorMsg(null);
+    const userEntry: MetaAiEntry = {
+      id: `ai-u-${Date.now()}`,
+      role: 'user',
+      text: clean,
+      language,
+      timestamp: Date.now(),
+    };
+
+    const nextHistory = [...entries, userEntry];
+    setEntries(nextHistory);
+    setQuery('');
+    setIsLoading(true);
+
+    try {
+      const res = await fetch('/api/ai/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: clean,
+          language,
+          history: entries.slice(-8).map((e) => ({
+            role: e.role,
+            text: e.text,
+          })),
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Request failed (${res.status})`);
+      }
+
+      const aiEntry: MetaAiEntry = {
+        id: `ai-a-${Date.now()}`,
+        role: 'assistant',
+        text: data.answer || '',
+        language,
+        sources: Array.isArray(data.sources) ? data.sources : [],
+        timestamp: Date.now(),
+      };
+      setEntries((prev) => [...prev, aiEntry]);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not reach Meta AI service.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleCopy = (id: string, text: string) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1800);
+  };
+
+  const handleShare = (id: string, text: string) => {
+    if (!onShareToChat) return;
+    onShareToChat(text);
+    setSharedId(id);
+    setTimeout(() => setSharedId((curr) => (curr === id ? null : curr)), 2000);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-slate-950/65 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="w-full sm:w-[440px] md:w-[490px] h-full bg-slate-950 border-l border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Top Header */}
+        <div className="px-4 py-3 border-b border-slate-800 bg-slate-900/90 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-full p-[2.5px] bg-gradient-to-tr from-cyan-400 via-blue-500 to-purple-500 shadow-md shadow-blue-500/25 shrink-0">
+              <div className="w-full h-full rounded-full bg-slate-950 flex items-center justify-center">
+                <span className="w-3.5 h-3.5 rounded-full bg-gradient-to-tr from-cyan-400 to-purple-500 animate-pulse" />
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold text-white tracking-tight truncate">
+                  {strings.metaAiTitle}
+                </h2>
+                <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                  {strings.metaAiBadge}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 truncate">
+                {strings.metaAiSubtitle}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {entries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEntries([]);
+                  setErrorMsg(null);
+                  localStorage.removeItem(HISTORY_STORAGE_KEY);
+                }}
+                title={strings.metaAiClear}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors flex items-center gap-1 text-xs"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+              aria-label="Close Meta AI"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Active 4-Language Switcher Bar */}
+        <div className="px-4 py-2.5 border-b border-slate-800/80 bg-slate-900/50 shrink-0">
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+              <Globe className="w-3 h-3 text-cyan-400" />
+              {strings.metaAiResponseLang}
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-1.5">
+            {LANGUAGE_OPTIONS.map((opt) => {
+              const isActive = language === opt.code;
+              return (
+                <button
+                  key={opt.code}
+                  type="button"
+                  onClick={() => onChangeLanguage(opt.code)}
+                  className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all flex items-center justify-center gap-1 border ${
+                    isActive
+                      ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white border-blue-400/60 shadow-sm shadow-blue-500/25'
+                      : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white'
+                  }`}
+                >
+                  <span>{opt.flag}</span>
+                  <span className="truncate">{opt.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Conversation Feed */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {entries.length === 0 ? (
+            <div className="py-6 flex flex-col items-center text-center space-y-4">
+              <div className="w-16 h-16 rounded-full p-[3px] bg-gradient-to-tr from-cyan-400 via-blue-500 to-purple-600 shadow-lg shadow-blue-500/20">
+                <div className="w-full h-full rounded-full bg-slate-950 flex items-center justify-center">
+                  <Sparkles className="w-7 h-7 text-cyan-400" />
+                </div>
+              </div>
+              <div className="space-y-1.5 max-w-sm">
+                <h3 className="text-base font-bold text-white">
+                  {strings.metaAiWelcomeTitle}
+                </h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {strings.metaAiWelcomeBody}
+                </p>
+              </div>
+
+              <div className="w-full space-y-2 pt-2">
+                {strings.metaAiSuggestions.map((suggestion, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => submitQuestion(suggestion)}
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-xs text-slate-200 transition-all flex items-center justify-between gap-2 group"
+                  >
+                    <span className="leading-snug">{suggestion}</span>
+                    <Search className="w-3.5 h-3.5 text-slate-500 group-hover:text-cyan-400 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            entries.map((entry) => {
+              const isUser = entry.role === 'user';
+              return (
+                <div
+                  key={entry.id}
+                  className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                >
+                  <div
+                    className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-xs ${
+                      isUser
+                        ? 'bg-blue-600 text-white rounded-br-none'
+                        : 'bg-slate-900 border border-slate-800 text-slate-100 rounded-bl-none space-y-2.5'
+                    }`}
+                  >
+                    {!isUser && (
+                      <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-800/80">
+                        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-cyan-300">
+                          <span className="w-2 h-2 rounded-full bg-gradient-to-tr from-cyan-400 to-purple-500" />
+                          {strings.metaAiTitle}
+                        </span>
+                        <span className="text-[10px] text-slate-500 uppercase font-semibold">
+                          {entry.language}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      {isUser ? (
+                        <p className="whitespace-pre-wrap leading-relaxed">{entry.text}</p>
+                      ) : (
+                        renderFormattedText(entry.text)
+                      )}
+                    </div>
+
+                    {/* Grounding Sources */}
+                    {!isUser && entry.sources && entry.sources.length > 0 && (
+                      <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                          {strings.metaAiSources}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {entry.sources.map((src, sIdx) => (
+                            <a
+                              key={sIdx}
+                              href={src.uri}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[10px] text-cyan-300 max-w-[200px] transition-colors"
+                              title={src.title}
+                            >
+                              <span className="truncate">{src.title}</span>
+                              <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Copy & Share to Active Chat */}
+                    {!isUser && (
+                      <div className="pt-1.5 flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(entry.id, entry.text)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[10px] font-medium text-slate-300 transition-colors"
+                        >
+                          {copiedId === entry.id ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span className="text-emerald-300">{strings.metaAiCopied}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>{strings.metaAiCopy}</span>
+                            </>
+                          )}
+                        </button>
+
+                        {onShareToChat && (
+                          <button
+                            type="button"
+                            onClick={() => handleShare(entry.id, entry.text)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/30 text-[10px] font-medium text-blue-300 transition-colors"
+                            title={activeChatTitle ? `${strings.metaAiSendToChat}: ${activeChatTitle}` : strings.metaAiSendToChat}
+                          >
+                            {sharedId === entry.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-300">{strings.metaAiSentToChat}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Share2 className="w-3 h-3" />
+                                <span>{strings.metaAiSendToChat}</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+
+          {isLoading && (
+            <div className="flex items-start">
+              <div className="rounded-2xl rounded-bl-none bg-slate-900 border border-slate-800 px-3.5 py-2.5 text-xs text-cyan-300 flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+                <span>{strings.metaAiSearching}</span>
+              </div>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="rounded-xl bg-red-950/60 border border-red-500/40 p-3 text-xs text-red-200 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+              <p className="leading-relaxed">{errorMsg}</p>
+            </div>
+          )}
+
+          <div ref={feedEndRef} />
+        </div>
+
+        {/* Input Composer */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitQuestion(query);
+          }}
+          className="p-3 border-t border-slate-800 bg-slate-900/80 shrink-0"
+        >
+          <div className="flex items-end gap-2 bg-slate-950 border border-slate-800 focus-within:border-cyan-500 rounded-xl p-2 transition-colors">
+            <textarea
+              ref={inputRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  submitQuestion(query);
+                }
+              }}
+              placeholder={strings.metaAiPlaceholder}
+              rows={1}
+              className="flex-1 bg-transparent text-xs text-slate-100 placeholder-slate-500 resize-none focus:outline-none max-h-28 py-1 leading-relaxed"
+            />
+            <button
+              type="submit"
+              disabled={!query.trim() || isLoading}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
+                query.trim() && !isLoading
+                  ? 'bg-gradient-to-r from-cyan-500 via-blue-600 to-purple-600 text-white hover:brightness-110 shadow-md shadow-blue-500/25 active:scale-95'
+                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              {isLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>{strings.metaAiAskBtn}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

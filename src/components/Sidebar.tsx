@@ -23,9 +23,10 @@ import {
   ExternalLink,
   Camera
 } from 'lucide-react';
-import { Room, User, ActiveCall, GroupInvitation, ContactRequest, Message } from '../types';
+import { Room, User, ActiveCall, GroupInvitation, ContactRequest, Message, AppLanguage } from '../types';
 import { formatLastSeen } from '../utils/userSync';
 import { DEFAULT_AVATAR } from '../utils/photoUpload';
+import { t } from '../utils/i18n';
 
 export interface RecentChattedContact {
   user: User;
@@ -66,6 +67,7 @@ interface SidebarProps {
   recentChattedContacts?: RecentChattedContact[];
   onOpenAllContacts?: () => void;
   onOpenProfile?: () => void;
+  language?: AppLanguage;
 }
 
 function formatRecentTime(timestamp?: number): string {
@@ -117,9 +119,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   recentChattedContacts = [],
   onOpenAllContacts,
   onOpenProfile,
+  language = 'en',
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [groupFilter, setGroupFilter] = useState<'all' | 'created' | 'joined' | 'invited'>('all');
+  const strings = t(language);
 
   // Filter out current user from direct users
   const otherUsers = users.filter((u) => u.id !== currentUserId);
@@ -200,7 +204,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
-            placeholder="Search channels, groups & peers..."
+            placeholder={strings.searchPlaceholder}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-colors"
@@ -259,7 +263,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {currentUser?.name}
               </p>
               <p className="text-[10px] text-slate-400 truncate">
-                {currentUser?.username ? `@${currentUser.username}` : 'Private Account'}
+                {currentUser?.username ? `@${currentUser.username}` : strings.privateAccount}
               </p>
             </div>
           </div>
@@ -281,7 +285,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="flex items-center gap-1.5">
               <Users className="w-3.5 h-3.5 text-blue-400" />
               <span className="text-[11px] font-semibold text-slate-200">
-                {otherUsers.length} Known Contact{otherUsers.length === 1 ? '' : 's'}
+                {otherUsers.length} {strings.knownContacts}
               </span>
             </div>
 
@@ -291,7 +295,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className="text-[11px] font-semibold text-blue-400 hover:text-blue-300 flex items-center gap-0.5 transition-colors px-2 py-0.5 rounded-md hover:bg-blue-600/15"
                 title="Open full contacts and groups directory"
               >
-                <span>View all</span>
+                <span>{strings.viewAll}</span>
                 <ChevronRight className="w-3 h-3" />
               </button>
             )}
@@ -300,13 +304,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {/* Groups visible under user's account */}
           <div className="flex items-center justify-between text-[10px] text-slate-400 bg-slate-900/80 rounded-lg px-2 py-1 border border-slate-800/60">
             <span className="flex items-center gap-1.5 truncate">
-              <span className="text-purple-400 font-semibold">{myCreatedRooms.length} Created</span>
+              <span className="text-purple-400 font-semibold">{myCreatedRooms.length} {strings.created}</span>
               <span className="text-slate-600">·</span>
-              <span className="text-blue-400 font-semibold">{myJoinedRooms.length} Joined</span>
+              <span className="text-blue-400 font-semibold">{myJoinedRooms.length} {strings.joined}</span>
             </span>
             {myInvitedRooms.length > 0 && (
               <span className="px-1.5 py-0.2 rounded bg-purple-600/20 text-purple-300 font-bold border border-purple-500/40 animate-pulse">
-                {myInvitedRooms.length} Invited
+                {myInvitedRooms.length} {strings.invited}
               </span>
             )}
           </div>
@@ -319,7 +323,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="flex items-center justify-between text-xs font-semibold text-purple-300">
             <span className="flex items-center gap-1.5">
               <Users className="w-3.5 h-3.5 text-purple-400" />
-              Pending Group Invitations ({pendingInvitations.length})
+              {strings.pendingGroupInvites} ({pendingInvitations.length})
             </span>
           </div>
           <div className="space-y-1.5">
@@ -333,7 +337,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <span>{inv.groupIcon || '👥'}</span>
                     <span className="truncate">{inv.groupName}</span>
                   </p>
-                  <p className="text-[10px] text-slate-400 truncate">From {inv.inviterName}</p>
+                  <p className="text-[10px] text-slate-400 truncate">{strings.from} {inv.inviterName}</p>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button
@@ -341,7 +345,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     className="p-1 px-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-[10px] font-semibold flex items-center gap-1 transition-colors"
                     title="Approve and join group"
                   >
-                    <Check className="w-2.5 h-2.5" /> Approve
+                    <Check className="w-2.5 h-2.5" /> {strings.approve}
                   </button>
                   <button
                     onClick={() => onRespondInvitation(inv, false)}
@@ -411,7 +415,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div>
           <div className="flex items-center justify-between px-2 mb-1.5">
             <span className="text-[11px] font-semibold tracking-wider uppercase text-slate-400">
-              Channels & Groups
+              {strings.channelsAndGroups}
             </span>
             <button
               onClick={onCreateChannelClick}
@@ -419,7 +423,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="flex items-center gap-1 px-2 py-0.5 hover:bg-slate-800 rounded-md text-xs text-blue-400 hover:text-blue-300 font-medium transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span className="text-[11px]">New</span>
+              <span className="text-[11px]">{strings.newBtn}</span>
             </button>
           </div>
 
@@ -433,7 +437,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : 'bg-slate-800/80 text-slate-400 hover:text-slate-200 hover:bg-slate-800'
               }`}
             >
-              All ({rooms.length})
+              {strings.all} ({rooms.length})
             </button>
             <button
               onClick={() => setGroupFilter('created')}
@@ -443,7 +447,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : 'bg-slate-800/80 text-slate-400 hover:text-purple-300 hover:bg-slate-800'
               }`}
             >
-              <span>Created</span>
+              <span>{strings.created}</span>
               <span className="opacity-80">({myCreatedRooms.length})</span>
             </button>
             <button
@@ -454,7 +458,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   : 'bg-slate-800/80 text-slate-400 hover:text-emerald-300 hover:bg-slate-800'
               }`}
             >
-              <span>Joined</span>
+              <span>{strings.joined}</span>
               <span className="opacity-80">({myJoinedRooms.length})</span>
             </button>
             {myInvitedRooms.length > 0 && (
@@ -466,7 +470,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : 'bg-slate-800/80 text-amber-400 hover:text-amber-200 hover:bg-slate-800 animate-pulse'
                 }`}
               >
-                <span>Invited</span>
+                <span>{strings.invited}</span>
                 <span className="opacity-90">({myInvitedRooms.length})</span>
               </button>
             )}
@@ -475,7 +479,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="space-y-0.5">
             {filteredRooms.length === 0 ? (
               <div className="px-2.5 py-3 text-center text-xs text-slate-500">
-                No rooms match filter
+                {strings.noRoomsMatch}
               </div>
             ) : (
               filteredRooms.map((room) => {
@@ -600,14 +604,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="px-2 mb-1.5 flex items-center justify-between">
             <span className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
               <MessageCircle className="w-3.5 h-3.5 text-blue-400" />
-              <span>Recent Chats ({recentChattedContacts.length})</span>
+              <span>{strings.recentChats} ({recentChattedContacts.length})</span>
             </span>
             {recentChattedContacts.length > 0 && onOpenAllContacts && (
               <button
                 onClick={onOpenAllContacts}
                 className="text-[10px] text-blue-400 hover:text-blue-300 font-medium"
               >
-                All Contacts
+                {strings.allContacts}
               </button>
             )}
           </div>
@@ -615,7 +619,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="space-y-0.5">
             {recentChattedContacts.length === 0 ? (
               <div className="px-3 py-2 text-center text-[11px] text-slate-500 bg-slate-950/20 rounded-lg mx-1 border border-dashed border-slate-800">
-                No recent direct chats yet
+                {strings.noRecentChats}
               </div>
             ) : (
               recentChattedContacts.map(({ user, lastMessage, unreadCount }) => {
@@ -692,14 +696,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="px-2 mb-1.5 flex items-center justify-between">
               <span className="text-[11px] font-semibold tracking-wider uppercase text-slate-400 flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-purple-400" />
-                <span>My Groups in Contacts ({myActiveRooms.length})</span>
+                <span>{strings.myGroupsInContacts} ({myActiveRooms.length})</span>
               </span>
               {onOpenAllContacts && (
                 <button
                   onClick={onOpenAllContacts}
                   className="text-[10px] text-purple-400 hover:text-purple-300 font-medium"
                 >
-                  Directory
+                  {strings.directory}
                 </button>
               )}
             </div>
@@ -790,11 +794,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="px-2 mb-2 flex items-center justify-between">
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] font-semibold tracking-wider uppercase text-slate-400">
-                Contacts ({otherUsers.length})
+                {strings.contacts} ({otherUsers.length})
               </span>
               {onlinePeersCount > 0 && (
                 <span className="text-[10px] text-emerald-400 font-semibold">
-                  · {onlinePeersCount} online
+                  · {onlinePeersCount} {strings.online}
                 </span>
               )}
             </div>
@@ -803,10 +807,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   onClick={onOpenAllContacts}
                   className="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] font-semibold flex items-center gap-1 transition-colors"
-                  title="View all my contacts"
+                  title={strings.viewAll}
                 >
                   <Users className="w-3 h-3 text-blue-400" />
-                  <span>View All</span>
+                  <span>{strings.viewAll}</span>
                 </button>
               )}
               {onOpenAddContact && (
@@ -816,7 +820,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   title="Search known user by exact username"
                 >
                   <UserPlus className="w-3 h-3" />
-                  <span>Add</span>
+                  <span>{strings.add}</span>
                 </button>
               )}
             </div>
@@ -828,7 +832,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="flex items-center justify-between text-[11px] font-semibold text-amber-300">
                 <span className="flex items-center gap-1">
                   <UserPlus className="w-3 h-3 text-amber-400" />
-                  Contact Requests ({incomingContactRequests.length})
+                  {strings.contactRequests} ({incomingContactRequests.length})
                 </span>
               </div>
               <div className="space-y-1.5">
@@ -864,7 +868,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         className="p-1 px-2.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-semibold flex items-center gap-1 transition-colors"
                         title="Approve contact connection"
                       >
-                        <Check className="w-2.5 h-2.5" /> Approve
+                        <Check className="w-2.5 h-2.5" /> {strings.approve}
                       </button>
                       <button
                         onClick={() => onRejectContactRequest(req.id)}
@@ -885,9 +889,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="px-3 py-4 text-center text-xs text-slate-400 bg-slate-950/40 rounded-xl border border-slate-800/60 my-1">
                 {otherUsers.length === 0 ? (
                   <div className="space-y-1.5">
-                    <p className="text-slate-300 font-medium">No contacts yet</p>
+                    <p className="text-slate-300 font-medium">{strings.noContactsYet}</p>
                     <p className="text-[11px] text-slate-500">
-                      Your Elie Chat is private. Find and connect with people you know using their unique @username.
+                      {strings.noContactsHint}
                     </p>
                     {onOpenAddContact && (
                       <button
@@ -895,12 +899,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         className="mt-1 px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 shadow"
                       >
                         <UserPlus className="w-3.5 h-3.5" />
-                        <span>Find by @Username</span>
+                        <span>{strings.findByUsername}</span>
                       </button>
                     )}
                   </div>
                 ) : (
-                  'No contacts match search.'
+                  strings.noContactsMatch
                 )}
               </div>
             ) : (
@@ -1034,7 +1038,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </span>
         <span className="text-emerald-400 text-[10px] font-medium flex items-center gap-1">
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-          {onlineCount !== undefined ? `${onlineCount} Online` : 'Live'}
+          {onlineCount !== undefined ? `${onlineCount} ${strings.online}` : 'Live'}
         </span>
       </div>
     </aside>

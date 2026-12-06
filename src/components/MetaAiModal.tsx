@@ -15,20 +15,16 @@ import {
 } from 'lucide-react';
 import { AppLanguage } from '../types';
 import { LANGUAGE_OPTIONS, t } from '../utils/i18n';
+import {
+  MetaAiEntry,
+  META_AI_SYNC_EVENT,
+  clearMetaAiHistory,
+  loadMetaAiHistory,
+  saveMetaAiHistory,
+  streamMetaAiQuestion,
+} from '../utils/metaAiClient';
 
-export interface MetaAiSource {
-  title: string;
-  uri: string;
-}
-
-export interface MetaAiEntry {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  language: AppLanguage;
-  sources?: MetaAiSource[];
-  timestamp: number;
-}
+export type { MetaAiEntry, MetaAiSource } from '../utils/metaAiClient';
 
 interface MetaAiModalProps {
   isOpen: boolean;
@@ -38,8 +34,6 @@ interface MetaAiModalProps {
   onShareToChat?: (text: string) => void;
   activeChatTitle?: string;
 }
-
-const HISTORY_STORAGE_KEY = 'elie_chat_meta_ai_history';
 
 function renderFormattedText(text: string): React.ReactNode {
   const lines = text.split('\n');
@@ -89,18 +83,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
   activeChatTitle,
 }) => {
   const strings = t(language);
-  const [entries, setEntries] = useState<MetaAiEntry[]>(() => {
-    try {
-      const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {
-      // ignore invalid storage
-    }
-    return [];
-  });
+  const [entries, setEntries] = useState<MetaAiEntry[]>(() => loadMetaAiHistory());
   const [query, setQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -109,17 +92,24 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const isStreamingLocallyRef = useRef(false);
 
+  // Sync with in-app Meta AI chat history
   useEffect(() => {
-    try {
-      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(entries.slice(-30)));
-    } catch {
-      // ignore quota errors
-    }
-  }, [entries]);
+    const handleSync = () => {
+      if (isStreamingLocallyRef.current) return;
+      setEntries(loadMetaAiHistory());
+    };
+    window.addEventListener(META_AI_SYNC_EVENT, handleSync);
+    return () => window.removeEventListener(META_AI_SYNC_EVENT, handleSync);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
+    if (!isStreamingLocallyRef.current) {
+      setEntries(loadMetaAiHistory());
+    }
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     const focusTimer = setTimeout(() => inputRef.current?.focus(), 80);
     const handleEsc = (e: KeyboardEvent) => {
@@ -130,7 +120,13 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
       clearTimeout(focusTimer);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [isOpen, onClose, entries.length]);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
+    if (isOpen) {
+      feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [entries, isOpen]);
 
   if (!isOpen) return null;
 
@@ -138,53 +134,76 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
     const clean = promptText.trim();
     if (!clean || isLoading) return;
 
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setErrorMsg(null);
+    const now = Date.now();
     const userEntry: MetaAiEntry = {
-      id: `ai-u-${Date.now()}`,
+      id: `ai-u-${now}`,
       role: 'user',
       text: clean,
       language,
-      timestamp: Date.now(),
+      timestamp: now,
+    };
+    const assistantId = `ai-a-${now + 1}`;
+    const streamingEntry: MetaAiEntry = {
+      id: assistantId,
+      role: 'assistant',
+      text: '',
+      language,
+      timestamp: now + 1,
+      isStreaming: true,
     };
 
-    const nextHistory = [...entries, userEntry];
-    setEntries(nextHistory);
+    const priorHistory = entries
+      .filter((e) => !e.isStreaming && e.text.trim())
+      .slice(-8)
+      .map((e) => ({ role: e.role, text: e.text }));
+
+    const optimisticEntries = [...entries, userEntry, streamingEntry];
+    isStreamingLocallyRef.current = true;
+    setEntries(optimisticEntries);
     setQuery('');
     setIsLoading(true);
 
-    try {
-      const res = await fetch('/api/ai/ask', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          query: clean,
-          language,
-          history: entries.slice(-8).map((e) => ({
-            role: e.role,
-            text: e.text,
-          })),
-        }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || `Request failed (${res.status})`);
-      }
-
-      const aiEntry: MetaAiEntry = {
-        id: `ai-a-${Date.now()}`,
-        role: 'assistant',
-        text: data.answer || '',
-        language,
-        sources: Array.isArray(data.sources) ? data.sources : [],
-        timestamp: Date.now(),
-      };
-      setEntries((prev) => [...prev, aiEntry]);
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Could not reach Meta AI service.');
-    } finally {
-      setIsLoading(false);
-    }
+    await streamMetaAiQuestion({
+      query: clean,
+      language,
+      history: priorHistory,
+      signal: controller.signal,
+      onChunk: (_delta, accumulated) => {
+        setEntries((prev) =>
+          prev.map((item) =>
+            item.id === assistantId ? { ...item, text: accumulated, isStreaming: true } : item
+          )
+        );
+      },
+      onDone: (finalAnswer, sources) => {
+        isStreamingLocallyRef.current = false;
+        setIsLoading(false);
+        setEntries((prev) => {
+          const updated = prev.map((item) =>
+            item.id === assistantId
+              ? { ...item, text: finalAnswer, sources, isStreaming: false }
+              : item
+          );
+          saveMetaAiHistory(updated);
+          return updated;
+        });
+      },
+      onError: (errText) => {
+        isStreamingLocallyRef.current = false;
+        setIsLoading(false);
+        setErrorMsg(errText);
+        setEntries((prev) => {
+          const cleaned = prev.filter((item) => item.id !== assistantId);
+          saveMetaAiHistory(cleaned);
+          return cleaned;
+        });
+      },
+    });
   };
 
   const handleCopy = (id: string, text: string) => {
@@ -237,9 +256,12 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  abortControllerRef.current?.abort();
+                  isStreamingLocallyRef.current = false;
+                  setIsLoading(false);
                   setEntries([]);
                   setErrorMsg(null);
-                  localStorage.removeItem(HISTORY_STORAGE_KEY);
+                  clearMetaAiHistory();
                 }}
                 title={strings.metaAiClear}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors flex items-center gap-1 text-xs"
@@ -350,8 +372,18 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                     <div className="space-y-1">
                       {isUser ? (
                         <p className="whitespace-pre-wrap leading-relaxed">{entry.text}</p>
+                      ) : entry.text ? (
+                        <div>
+                          {renderFormattedText(entry.text)}
+                          {entry.isStreaming && (
+                            <span className="inline-block w-1.5 h-3.5 ml-1 bg-cyan-400 animate-pulse align-middle rounded-sm" />
+                          )}
+                        </div>
                       ) : (
-                        renderFormattedText(entry.text)
+                        <div className="flex items-center gap-2 text-cyan-300 py-0.5">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                          <span>{strings.metaAiStreaming}</span>
+                        </div>
                       )}
                     </div>
 
@@ -380,7 +412,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                     )}
 
                     {/* Copy & Share to Active Chat */}
-                    {!isUser && (
+                    {!isUser && !entry.isStreaming && entry.text && (
                       <div className="pt-1.5 flex items-center gap-2 flex-wrap">
                         <button
                           type="button"
@@ -426,15 +458,6 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                 </div>
               );
             })
-          )}
-
-          {isLoading && (
-            <div className="flex items-start">
-              <div className="rounded-2xl rounded-bl-none bg-slate-900 border border-slate-800 px-3.5 py-2.5 text-xs text-cyan-300 flex items-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
-                <span>{strings.metaAiSearching}</span>
-              </div>
-            </div>
           )}
 
           {errorMsg && (

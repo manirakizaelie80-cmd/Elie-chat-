@@ -27,6 +27,11 @@ import { Room, User, ActiveCall, GroupInvitation, ContactRequest, Message, AppLa
 import { formatLastSeen } from '../utils/userSync';
 import { DEFAULT_AVATAR } from '../utils/photoUpload';
 import { t } from '../utils/i18n';
+import {
+  META_AI_ROOM_ID,
+  META_AI_SYNC_EVENT,
+  loadMetaAiHistory,
+} from '../utils/metaAiClient';
 
 export interface RecentChattedContact {
   user: User;
@@ -123,7 +128,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [groupFilter, setGroupFilter] = useState<'all' | 'created' | 'joined' | 'invited'>('all');
+  const [metaAiPreview, setMetaAiPreview] = useState<string>(() => {
+    const history = loadMetaAiHistory();
+    const last = history[history.length - 1];
+    return last?.text || '';
+  });
   const strings = t(language);
+
+  React.useEffect(() => {
+    const syncMetaPreview = () => {
+      const history = loadMetaAiHistory();
+      const last = history[history.length - 1];
+      setMetaAiPreview(last?.text || '');
+    };
+    window.addEventListener(META_AI_SYNC_EVENT, syncMetaPreview);
+    return () => window.removeEventListener(META_AI_SYNC_EVENT, syncMetaPreview);
+  }, []);
 
   // Filter out current user from direct users
   const otherUsers = users.filter((u) => u.id !== currentUserId);
@@ -411,6 +431,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Scrollable Navigation List */}
       <div className="flex-1 overflow-y-auto px-2 py-3 space-y-6">
+        {/* Pinned Meta AI Chat Entry */}
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              onSelectRoom(META_AI_ROOM_ID);
+              if (onCloseMobile) onCloseMobile();
+            }}
+            className={`w-full flex items-center justify-between px-2.5 py-2.5 rounded-xl text-xs font-medium transition-all border ${
+              activeRoomId === META_AI_ROOM_ID && activeDirectUserId === null
+                ? 'bg-gradient-to-r from-cyan-500/20 via-blue-600/20 to-purple-600/20 text-white border-cyan-400/50 shadow-sm shadow-cyan-500/10'
+                : 'bg-slate-950/60 hover:bg-slate-800/80 text-slate-200 border-slate-800/80 hover:border-cyan-500/35'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="w-8 h-8 rounded-full p-[2px] bg-gradient-to-tr from-cyan-400 via-blue-500 to-purple-500 shrink-0 shadow-sm shadow-cyan-500/20">
+                <div className="w-full h-full rounded-full bg-slate-950 flex items-center justify-center">
+                  <span className="w-3 h-3 rounded-full bg-gradient-to-tr from-cyan-400 to-purple-500" />
+                </div>
+              </div>
+              <div className="min-w-0 text-left flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-white truncate">{strings.metaAiTitle}</span>
+                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold shrink-0">
+                    {strings.metaAiBadge}
+                  </span>
+                </div>
+                <p className="text-[10px] text-slate-400 truncate">
+                  {metaAiPreview || strings.metaAiChatSubtitle}
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+          </button>
+        </div>
+
         {/* Section 1: Channels & Groups */}
         <div>
           <div className="flex items-center justify-between px-2 mb-1.5">

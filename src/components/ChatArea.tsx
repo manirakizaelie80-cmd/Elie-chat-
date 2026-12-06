@@ -32,7 +32,11 @@ import {
   UserPlus,
   Clock,
   Camera,
-  Maximize2
+  Maximize2,
+  Copy,
+  Share2,
+  ExternalLink,
+  Search
 } from 'lucide-react';
 import { Message, User, Room, GroupInvitation, AppLanguage } from '../types';
 import { formatLastSeen } from '../utils/userSync';
@@ -40,6 +44,51 @@ import { DEFAULT_AVATAR } from '../utils/photoUpload';
 import { uploadChatMediaWithHandle, uploadChatMedia, formatBytes, detectMediaType } from '../utils/mediaUpload';
 import { getConversationId } from '../utils/messageSync';
 import { t } from '../utils/i18n';
+import {
+  META_AI_ROOM_ID,
+  META_AI_SYNC_EVENT,
+  MetaAiEntry,
+  MetaAiSource,
+  clearMetaAiHistory,
+  loadMetaAiHistory,
+  saveMetaAiHistory,
+  streamMetaAiQuestion,
+} from '../utils/metaAiClient';
+
+function renderMetaAiFormattedText(text: string): React.ReactNode {
+  const lines = text.split('\n');
+  return lines.map((line, lineIdx) => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      return <div key={lineIdx} className="h-1.5" />;
+    }
+    const parts = line.split(/(\*\*[^*]+\*\*)/g);
+    const renderedParts = parts.map((part, pIdx) => {
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        return (
+          <strong key={pIdx} className="font-semibold text-white">
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      return <React.Fragment key={pIdx}>{part}</React.Fragment>;
+    });
+    const isBullet = /^[-*•]\s+/.test(trimmed);
+    const isNumbered = /^\d+\.\s+/.test(trimmed);
+    if (isBullet || isNumbered) {
+      return (
+        <div key={lineIdx} className="pl-2 py-0.5 leading-relaxed text-slate-100">
+          {renderedParts}
+        </div>
+      );
+    }
+    return (
+      <p key={lineIdx} className="leading-relaxed text-slate-100">
+        {renderedParts}
+      </p>
+    );
+  });
+}
 
 export interface QueuedMediaItem {
   id: string;
@@ -150,6 +199,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 }) => {
   const strings = t(language);
   const isRoom = Boolean(currentRoom);
+  const isMetaAiChat = isRoom && currentRoom?.id === META_AI_ROOM_ID;
   const [inputText, setInputText] = useState('');
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState<string | null>(null);
@@ -161,6 +211,45 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     fileName?: string;
     fileSize?: number;
   } | null>(null);
+
+  // Dedicated Meta AI conversation state (synced with right-hand Meta AI drawer)
+  const [metaAiEntries, setMetaAiEntries] = useState<MetaAiEntry[]>(() => loadMetaAiHistory());
+  const [metaAiLoading, setMetaAiLoading] = useState(false);
+  const [metaAiError, setMetaAiError] = useState<string | null>(null);
+  const [metaCopiedId, setMetaCopiedId] = useState<string | null>(null);
+  const metaAbortRef = useRef<AbortController | null>(null);
+  const metaStreamingLocallyRef = useRef(false);
+
+  // Inline @meta assistant card state inside any regular Room or 1-on-1 DM
+  const [inlineMetaQuery, setInlineMetaQuery] = useState<string | null>(null);
+  const [inlineMetaAnswer, setInlineMetaAnswer] = useState('');
+  const [inlineMetaSources, setInlineMetaSources] = useState<MetaAiSource[]>([]);
+  const [inlineMetaStreaming, setInlineMetaStreaming] = useState(false);
+  const [inlineMetaError, setInlineMetaError] = useState<string | null>(null);
+  const [inlineCopied, setInlineCopied] = useState(false);
+  const [inlineShared, setInlineShared] = useState(false);
+  const inlineAbortRef = useRef<AbortController | null>(null);
+
+  const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const syncEntries = () => {
+      if (metaStreamingLocallyRef.current) return;
+      setMetaAiEntries(loadMetaAiHistory());
+    };
+    window.addEventListener(META_AI_SYNC_EVENT, syncEntries);
+    return () => window.removeEventListener(META_AI_SYNC_EVENT, syncEntries);
+  }, []);
+
+  // Reset inline @meta assistant card when switching conversations
+  useEffect(() => {
+    inlineAbortRef.current?.abort();
+    setInlineMetaQuery(null);
+    setInlineMetaAnswer('');
+    setInlineMetaSources([]);
+    setInlineMetaStreaming(false);
+    setInlineMetaError(null);
+  }, [currentRoom?.id, directUser?.id]);
 
   // Close media modal on Escape key
   useEffect(() => {
@@ -206,10 +295,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const typingTimeoutRef = useRef<any>(null);
   const lastTypingSentRef = useRef<number>(0);
 
-  // Scroll to bottom on new messages
+  // Scroll to bottom on new messages or Meta AI streaming updates
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, typingUsers.length]);
+  }, [messages.length, typingUsers.length, metaAiEntries, inlineMetaAnswer, inlineMetaQuery]);
 
   // Handle typing debounce with 3-second throttle to conserve write quota
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
@@ -430,13 +519,143 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
+  const submitMetaAiChatQuestion = async (promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean || metaAiLoading) return;
+
+    metaAbortRef.current?.abort();
+    const controller = new AbortController();
+    metaAbortRef.current = controller;
+
+    setMetaAiError(null);
+    const now = Date.now();
+    const userEntry: MetaAiEntry = {
+      id: `ai-u-${now}`,
+      role: 'user',
+      text: clean,
+      language,
+      timestamp: now,
+    };
+    const assistantId = `ai-a-${now + 1}`;
+    const streamingEntry: MetaAiEntry = {
+      id: assistantId,
+      role: 'assistant',
+      text: '',
+      language,
+      timestamp: now + 1,
+      isStreaming: true,
+    };
+
+    const priorHistory = metaAiEntries
+      .filter((e) => !e.isStreaming && e.text.trim())
+      .slice(-8)
+      .map((e) => ({ role: e.role, text: e.text }));
+
+    metaStreamingLocallyRef.current = true;
+    setMetaAiEntries((prev) => [...prev, userEntry, streamingEntry]);
+    setInputText('');
+    setMetaAiLoading(true);
+
+    await streamMetaAiQuestion({
+      query: clean,
+      language,
+      history: priorHistory,
+      signal: controller.signal,
+      onChunk: (_delta, accumulated) => {
+        setMetaAiEntries((prev) =>
+          prev.map((item) =>
+            item.id === assistantId ? { ...item, text: accumulated, isStreaming: true } : item
+          )
+        );
+      },
+      onDone: (finalAnswer, sources) => {
+        metaStreamingLocallyRef.current = false;
+        setMetaAiLoading(false);
+        setMetaAiEntries((prev) => {
+          const updated = prev.map((item) =>
+            item.id === assistantId
+              ? { ...item, text: finalAnswer, sources, isStreaming: false }
+              : item
+          );
+          saveMetaAiHistory(updated);
+          return updated;
+        });
+      },
+      onError: (errText) => {
+        metaStreamingLocallyRef.current = false;
+        setMetaAiLoading(false);
+        setMetaAiError(errText);
+        setMetaAiEntries((prev) => {
+          const cleaned = prev.filter((item) => item.id !== assistantId);
+          saveMetaAiHistory(cleaned);
+          return cleaned;
+        });
+      },
+    });
+  };
+
+  const triggerInlineMetaAi = async (rawQuestion: string) => {
+    const clean = rawQuestion.replace(/^@meta\b/i, '').trim();
+    if (!clean) {
+      setInputText('@meta ');
+      composerInputRef.current?.focus();
+      return;
+    }
+
+    inlineAbortRef.current?.abort();
+    const controller = new AbortController();
+    inlineAbortRef.current = controller;
+
+    setInputText('');
+    setInlineMetaQuery(clean);
+    setInlineMetaAnswer('');
+    setInlineMetaSources([]);
+    setInlineMetaError(null);
+    setInlineMetaStreaming(true);
+    setInlineCopied(false);
+    setInlineShared(false);
+
+    await streamMetaAiQuestion({
+      query: clean,
+      language,
+      history: [],
+      signal: controller.signal,
+      onChunk: (_delta, accumulated) => {
+        setInlineMetaAnswer(accumulated);
+      },
+      onDone: (finalAnswer, sources) => {
+        setInlineMetaAnswer(finalAnswer);
+        setInlineMetaSources(sources);
+        setInlineMetaStreaming(false);
+      },
+      onError: (errText) => {
+        setInlineMetaError(errText);
+        setInlineMetaStreaming(false);
+      },
+    });
+  };
+
   // Instant Send: Dispatches messages optimistically in microseconds (< 0.1ms)
   const handleSend = () => {
+    if (isMetaAiChat) {
+      if (inputText.trim()) {
+        submitMetaAiChatQuestion(inputText);
+      }
+      return;
+    }
+
     const hasText = Boolean(inputText.trim());
     const hasAttachments = attachedQueue.length > 0;
     if (!hasText && !hasAttachments) return;
 
     const currentText = inputText.trim();
+
+    // Intercept @meta <question> in any room or 1-on-1 DM to display live Meta AI answer inside chat
+    if (!hasAttachments && /^@meta\b/i.test(currentText)) {
+      triggerInlineMetaAi(currentText);
+      return;
+    }
+
     const replyContext = replyingTo
       ? {
           id: replyingTo.id,
@@ -757,7 +976,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </button>
           )}
 
-          {isRoom ? (
+          {isMetaAiChat ? (
+            <div className="w-8 h-8 rounded-full p-[2px] bg-gradient-to-tr from-cyan-400 via-blue-500 to-purple-500 shrink-0 shadow-sm shadow-cyan-500/20">
+              <div className="w-full h-full rounded-full bg-slate-950 flex items-center justify-center">
+                <span className="w-3 h-3 rounded-full bg-gradient-to-tr from-cyan-400 to-purple-500 animate-pulse" />
+              </div>
+            </div>
+          ) : isRoom ? (
             <div className="w-8 h-8 rounded-lg bg-blue-600/20 text-blue-400 flex items-center justify-center font-bold text-sm shrink-0 border border-blue-500/30">
               {currentRoom?.icon ? (
                 <span>{currentRoom.icon}</span>
@@ -806,14 +1031,19 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           <div className="truncate flex-1 min-w-0 text-left">
             <div className="flex items-center gap-1.5 truncate">
               <h2 className="text-sm font-semibold text-white tracking-tight truncate">
-                {targetTitle || 'Elie Chat'}
+                {isMetaAiChat ? strings.metaAiTitle : (targetTitle || 'Elie Chat')}
               </h2>
-              {isRoom && currentRoom?.isPrivate && (
+              {isMetaAiChat && (
+                <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 font-semibold border border-cyan-500/30 shrink-0">
+                  {strings.metaAiBadge}
+                </span>
+              )}
+              {isRoom && !isMetaAiChat && currentRoom?.isPrivate && (
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700 flex items-center gap-0.5 shrink-0">
                   <Lock className="w-2.5 h-2.5" /> {strings.privateLabel}
                 </span>
               )}
-              {isRoom && currentRoom?.isCustomGroup && (
+              {isRoom && !isMetaAiChat && currentRoom?.isCustomGroup && (
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 font-semibold border border-purple-500/30 shrink-0">
                   {strings.groupLabel}
                 </span>
@@ -827,7 +1057,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
             {/* Subtitle presence & description */}
             <div className="text-[11px] text-slate-400 truncate flex items-center gap-1.5">
-              {isRoom ? (
+              {isMetaAiChat ? (
+                <span className="truncate">{strings.metaAiSubtitle}</span>
+              ) : isRoom ? (
                 <>
                   <span className="truncate">{currentRoom?.description || 'Active Channel'}</span>
                   {currentRoom?.type === 'voice-video' && (
@@ -865,76 +1097,99 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           </div>
         </div>
 
-        {/* Action Buttons: Voice / Video Call & Invite / Details */}
+        {/* Action Buttons: Clear (Meta AI) or Voice / Video Call & Invite / Details */}
         <div className="flex items-center gap-1.5 md:gap-2 shrink-0">
-          {/* Invite Member action: visible and accessible to EVERY active member */}
-          {isRoom && currentRoom && isRoomMember && onOpenGroupManagement && (
-            <button
-              onClick={() => onOpenGroupManagement(currentRoom, 'invite')}
-              title={strings.invite}
-              className="p-1.5 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 transition-all flex items-center gap-1.5 text-xs font-semibold shadow-sm"
-            >
-              <UserPlus className="w-3.5 h-3.5 text-blue-400" />
-              <span className="hidden sm:inline">{strings.invite}</span>
-            </button>
-          )}
-
-          {isRoom && currentRoom && onOpenGroupManagement && (
-            <button
-              onClick={() => onOpenGroupManagement(currentRoom, 'details')}
-              title={strings.details}
-              className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/60 transition-colors flex items-center gap-1 text-xs"
-            >
-              <Settings className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{strings.details}</span>
-            </button>
-          )}
-
-          {isRoom && currentRoom && currentRoom.createdById === currentUser.id && onDeleteRoom && (
-            <button
-              onClick={() => {
-                if (window.confirm(`Delete "${currentRoom.name}"?`)) {
-                  onDeleteRoom(currentRoom.id);
-                }
-              }}
-              title="Delete room"
-              className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-red-500/20 text-slate-400 hover:text-red-400 border border-slate-700/60 transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          )}
-
-          {/* Voice and Video Call actions are restricted to authorized active members */}
-          {isRoomMember && (
-            currentRoom?.activeCall ? (
+          {isMetaAiChat ? (
+            metaAiEntries.length > 0 && (
               <button
-                onClick={onJoinRoomCall}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors whitespace-nowrap animate-pulse"
+                type="button"
+                onClick={() => {
+                  metaAbortRef.current?.abort();
+                  metaStreamingLocallyRef.current = false;
+                  setMetaAiLoading(false);
+                  setMetaAiEntries([]);
+                  setMetaAiError(null);
+                  clearMetaAiHistory();
+                }}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-red-300 rounded-lg text-xs font-medium border border-slate-700/60 transition-colors"
+                title={strings.metaAiClear}
               >
-                <Radio className="w-3.5 h-3.5" />
-                <span>{strings.joinLiveStage}</span>
+                <Trash2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{strings.metaAiClear}</span>
               </button>
-            ) : (
-              <>
-                <button
-                  onClick={() => onStartCall('audio')}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium transition-colors whitespace-nowrap"
-                  title={strings.voiceCall}
-                >
-                  <Phone className="w-3.5 h-3.5 text-emerald-400" />
-                  <span className="hidden sm:inline">{strings.voiceCall}</span>
-                </button>
-
-                <button
-                  onClick={() => onStartCall('video')}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-medium transition-colors whitespace-nowrap"
-                  title={strings.videoCall}
-                >
-                  <Video className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{strings.videoCall}</span>
-                </button>
-              </>
             )
+          ) : (
+            <>
+              {/* Invite Member action: visible and accessible to EVERY active member */}
+              {isRoom && currentRoom && isRoomMember && onOpenGroupManagement && (
+                <button
+                  onClick={() => onOpenGroupManagement(currentRoom, 'invite')}
+                  title={strings.invite}
+                  className="p-1.5 px-2.5 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 transition-all flex items-center gap-1.5 text-xs font-semibold shadow-sm"
+                >
+                  <UserPlus className="w-3.5 h-3.5 text-blue-400" />
+                  <span className="hidden sm:inline">{strings.invite}</span>
+                </button>
+              )}
+
+              {isRoom && currentRoom && onOpenGroupManagement && (
+                <button
+                  onClick={() => onOpenGroupManagement(currentRoom, 'details')}
+                  title={strings.details}
+                  className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700/60 transition-colors flex items-center gap-1 text-xs"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{strings.details}</span>
+                </button>
+              )}
+
+              {isRoom && currentRoom && currentRoom.createdById === currentUser.id && onDeleteRoom && (
+                <button
+                  onClick={() => {
+                    if (window.confirm(`Delete "${currentRoom.name}"?`)) {
+                      onDeleteRoom(currentRoom.id);
+                    }
+                  }}
+                  title="Delete room"
+                  className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-red-500/20 text-slate-400 hover:text-red-400 border border-slate-700/60 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {/* Voice and Video Call actions are restricted to authorized active members */}
+              {isRoomMember && (
+                currentRoom?.activeCall ? (
+                  <button
+                    onClick={onJoinRoomCall}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors whitespace-nowrap animate-pulse"
+                  >
+                    <Radio className="w-3.5 h-3.5" />
+                    <span>{strings.joinLiveStage}</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => onStartCall('audio')}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-medium transition-colors whitespace-nowrap"
+                      title={strings.voiceCall}
+                    >
+                      <Phone className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="hidden sm:inline">{strings.voiceCall}</span>
+                    </button>
+
+                    <button
+                      onClick={() => onStartCall('video')}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-medium transition-colors whitespace-nowrap"
+                      title={strings.videoCall}
+                    >
+                      <Video className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{strings.videoCall}</span>
+                    </button>
+                  </>
+                )
+              )}
+            </>
           )}
         </div>
       </div>
@@ -971,9 +1226,162 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       )}
 
-      {/* Message Feed / Private Lock Screen */}
+      {/* Message Feed / Meta AI Chat / Private Lock Screen */}
       <div className="flex-1 overflow-y-auto p-3 md:p-4 space-y-3.5">
-        {isRoom && !canAccessHistory ? (
+        {isMetaAiChat ? (
+          <>
+            {metaAiEntries.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center py-6 space-y-4">
+                <div className="w-16 h-16 rounded-full p-[3px] bg-gradient-to-tr from-cyan-400 via-blue-500 to-purple-600 shadow-lg shadow-blue-500/20">
+                  <div className="w-full h-full rounded-full bg-slate-950 flex items-center justify-center">
+                    <Sparkles className="w-7 h-7 text-cyan-400" />
+                  </div>
+                </div>
+                <div className="space-y-1.5 max-w-md px-2">
+                  <h3 className="text-base sm:text-lg font-bold text-white">
+                    {strings.metaAiWelcomeTitle}
+                  </h3>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {strings.metaAiWelcomeBody}
+                  </p>
+                </div>
+
+                <div className="w-full max-w-md grid grid-cols-1 sm:grid-cols-2 gap-2 px-2 pt-1">
+                  {strings.metaAiSuggestions.map((suggestion, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => submitMetaAiChatQuestion(suggestion)}
+                      className="text-left px-3.5 py-2.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-xs text-slate-200 transition-all flex items-center justify-between gap-2 group"
+                    >
+                      <span className="leading-snug">{suggestion}</span>
+                      <Search className="w-3.5 h-3.5 text-slate-500 group-hover:text-cyan-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              metaAiEntries.map((entry) => {
+                const isUser = entry.role === 'user';
+                return (
+                  <div
+                    key={entry.id}
+                    className={`flex gap-2.5 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}
+                  >
+                    <div className="shrink-0 self-end">
+                      {isUser ? (
+                        <img
+                          src={currentUser.avatar || DEFAULT_AVATAR}
+                          alt={currentUser.name}
+                          referrerPolicy="no-referrer"
+                          className="w-7 h-7 rounded-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-7 h-7 rounded-full p-[1.5px] bg-gradient-to-tr from-cyan-400 via-blue-500 to-purple-500">
+                          <div className="w-full h-full rounded-full bg-slate-950 flex items-center justify-center">
+                            <span className="w-2.5 h-2.5 rounded-full bg-gradient-to-tr from-cyan-400 to-purple-500" />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className={`max-w-[85%] sm:max-w-[75%] space-y-1 ${isUser ? 'items-end' : 'items-start'}`}>
+                      <div className={`flex items-center gap-1.5 text-[10px] text-slate-400 ${isUser ? 'justify-end' : 'justify-start'}`}>
+                        <span className="font-medium text-slate-300">
+                          {isUser ? currentUser.name : strings.metaAiTitle}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">
+                          {new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+
+                      <div
+                        className={`rounded-2xl px-3.5 py-2.5 text-xs ${
+                          isUser
+                            ? 'bg-blue-600 text-white rounded-br-none'
+                            : 'bg-slate-900 border border-slate-800 text-slate-100 rounded-bl-none space-y-2'
+                        }`}
+                      >
+                        {isUser ? (
+                          <p className="whitespace-pre-wrap leading-relaxed">{entry.text}</p>
+                        ) : entry.text ? (
+                          <div>
+                            {renderMetaAiFormattedText(entry.text)}
+                            {entry.isStreaming && (
+                              <span className="inline-block w-1.5 h-3.5 ml-1 bg-cyan-400 animate-pulse align-middle rounded-sm" />
+                            )}
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2 text-cyan-300 py-0.5">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                            <span>{strings.metaAiStreaming}</span>
+                          </div>
+                        )}
+
+                        {!isUser && entry.sources && entry.sources.length > 0 && (
+                          <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                              {strings.metaAiSources}
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {entry.sources.map((src, sIdx) => (
+                                <a
+                                  key={sIdx}
+                                  href={src.uri}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[10px] text-cyan-300 max-w-[200px] transition-colors"
+                                  title={src.title}
+                                >
+                                  <span className="truncate">{src.title}</span>
+                                  <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {!isUser && !entry.isStreaming && entry.text && (
+                          <div className="pt-1 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(entry.text).catch(() => {});
+                                setMetaCopiedId(entry.id);
+                                setTimeout(() => setMetaCopiedId((c) => (c === entry.id ? null : c)), 1800);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[10px] font-medium text-slate-300 transition-colors"
+                            >
+                              {metaCopiedId === entry.id ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  <span className="text-emerald-300">{strings.metaAiCopied}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>{strings.metaAiCopy}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+
+            {metaAiError && (
+              <div className="rounded-xl bg-red-950/60 border border-red-500/40 p-3 text-xs text-red-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <p className="leading-relaxed">{metaAiError}</p>
+              </div>
+            )}
+          </>
+        ) : isRoom && !canAccessHistory ? (
           <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-4 my-auto">
             <div className="w-16 h-16 rounded-2xl bg-purple-950/40 border border-purple-500/30 flex items-center justify-center text-purple-400 shadow-xl">
               <Lock className="w-8 h-8" />
@@ -1395,11 +1803,136 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           })}
           </>
         )}
+        {/* Inline Meta AI Answer Card inside regular Rooms & 1-on-1 DMs */}
+        {!isMetaAiChat && (inlineMetaQuery || inlineMetaStreaming || inlineMetaError) && (
+          <div className="rounded-2xl bg-slate-900/95 border border-cyan-500/40 p-3.5 shadow-lg shadow-cyan-950/30 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-5 h-5 rounded-full p-[1.5px] bg-gradient-to-tr from-cyan-400 via-blue-500 to-purple-500 shrink-0">
+                  <span className="w-full h-full rounded-full bg-slate-950 flex items-center justify-center">
+                    <span className="w-2 h-2 rounded-full bg-gradient-to-tr from-cyan-400 to-purple-500" />
+                  </span>
+                </span>
+                <span className="text-xs font-bold text-cyan-300 truncate">
+                  {strings.metaAiInlineCardTitle}
+                </span>
+                {inlineMetaQuery && (
+                  <span className="text-[11px] text-slate-400 truncate">
+                    · “{inlineMetaQuery}”
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  inlineAbortRef.current?.abort();
+                  setInlineMetaQuery(null);
+                  setInlineMetaAnswer('');
+                  setInlineMetaSources([]);
+                  setInlineMetaStreaming(false);
+                  setInlineMetaError(null);
+                }}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                title={strings.metaAiDismissCard}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {inlineMetaError ? (
+              <div className="text-xs text-red-300 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span>{inlineMetaError}</span>
+              </div>
+            ) : inlineMetaAnswer ? (
+              <div className="text-xs space-y-1">
+                {renderMetaAiFormattedText(inlineMetaAnswer)}
+                {inlineMetaStreaming && (
+                  <span className="inline-block w-1.5 h-3.5 ml-1 bg-cyan-400 animate-pulse align-middle rounded-sm" />
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-xs text-cyan-300 py-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                <span>{strings.metaAiStreaming}</span>
+              </div>
+            )}
+
+            {inlineMetaSources.length > 0 && (
+              <div className="pt-1.5 border-t border-slate-800/80 flex flex-wrap gap-1.5">
+                {inlineMetaSources.map((src, idx) => (
+                  <a
+                    key={idx}
+                    href={src.uri}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[10px] text-cyan-300 max-w-[180px]"
+                    title={src.title}
+                  >
+                    <span className="truncate">{src.title}</span>
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                  </a>
+                ))}
+              </div>
+            )}
+
+            {!inlineMetaStreaming && inlineMetaAnswer && (
+              <div className="pt-1 flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(inlineMetaAnswer).catch(() => {});
+                    setInlineCopied(true);
+                    setTimeout(() => setInlineCopied(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 transition-colors"
+                >
+                  {inlineCopied ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      <span className="text-emerald-300">{strings.metaAiCopied}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>{strings.metaAiCopy}</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSendMessage({
+                      text: `✨ **Meta AI** (${inlineMetaQuery || ''})\n${inlineMetaAnswer}`,
+                      status: 'sent',
+                    });
+                    setInlineShared(true);
+                    setTimeout(() => setInlineShared(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-[11px] font-medium text-blue-200 transition-colors"
+                >
+                  {inlineShared ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      <span className="text-emerald-300">{strings.metaAiSentToChat}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-3 h-3" />
+                      <span>{strings.metaAiSendToChat}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <div ref={messagesEndRef} />
       </div>
 
       {/* Typing Indicator */}
-      {typingUsers.length > 0 && (
+      {!isMetaAiChat && typingUsers.length > 0 && (
         <div className="px-4 py-1.5 text-xs text-slate-400 flex items-center gap-1.5 italic bg-slate-900/40 border-t border-slate-800/40">
           <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-ping" />
           <span>
@@ -1410,7 +1943,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       )}
 
       {/* Replying Banner */}
-      {replyingTo && (
+      {!isMetaAiChat && replyingTo && (
         <div className="px-4 py-1.5 bg-slate-900 border-t border-slate-800 flex items-center justify-between text-xs text-slate-300">
           <div className="truncate mr-2">
             <span className="text-slate-500 font-medium">{strings.replyingTo} </span>
@@ -1426,8 +1959,42 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         </div>
       )}
 
-      {/* Only authorized active members can type, attach, or record messages */}
-      {isRoomMember && (
+      {/* Dedicated Meta AI Composer OR Regular Room/DM Composer */}
+      {isMetaAiChat ? (
+        <div className="p-2.5 md:p-3 border-t border-slate-800 bg-slate-900/80">
+          <div className="flex items-end gap-2 bg-slate-950 border border-slate-800 focus-within:border-cyan-500 rounded-xl p-2 transition-colors">
+            <div className="p-1.5 text-cyan-400 shrink-0">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <textarea
+              ref={composerInputRef}
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={strings.metaAiPlaceholder}
+              rows={1}
+              className="flex-1 bg-transparent text-xs text-slate-100 placeholder-slate-500 resize-none focus:outline-none max-h-28 py-1 leading-relaxed"
+            />
+            <button
+              type="button"
+              onClick={handleSend}
+              disabled={!inputText.trim() || metaAiLoading}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
+                inputText.trim() && !metaAiLoading
+                  ? 'bg-gradient-to-r from-cyan-500 via-blue-600 to-purple-600 text-white hover:brightness-110 shadow-md shadow-blue-500/25 active:scale-95'
+                  : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+              }`}
+            >
+              {metaAiLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>{strings.metaAiAskBtn}</span>
+            </button>
+          </div>
+        </div>
+      ) : isRoomMember && (
         <>
           {/* Auto-send Queue Banner */}
           {isPendingAutoSend && (
@@ -1764,18 +2331,30 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
                 {/* Textarea with Clipboard Paste Support */}
                 <textarea
+                  ref={composerInputRef}
                   value={inputText}
                   onChange={handleInputChange}
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
                   placeholder={
                     isRoom
-                      ? `${strings.messageRoomPlaceholder}${currentRoom?.name || ''}...`
-                      : `${strings.messagePeerPlaceholder}${directUser?.name || 'peer'}...`
+                      ? `${strings.messageRoomPlaceholder}${currentRoom?.name || ''} · ${strings.askMetaAiInline}`
+                      : `${strings.messagePeerPlaceholder}${directUser?.name || 'peer'} · ${strings.askMetaAiInline}`
                   }
                   rows={1}
                   className="flex-1 bg-transparent text-xs text-slate-200 placeholder-slate-500 resize-none focus:outline-none max-h-28 py-1 leading-relaxed"
                 />
+
+                {/* Inline Meta AI Quick Button */}
+                <button
+                  type="button"
+                  onClick={() => triggerInlineMetaAi(inputText)}
+                  title={strings.askMetaAiInline}
+                  className="p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 hover:text-white transition-colors shrink-0 flex items-center gap-1"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="hidden lg:inline text-[11px] font-semibold">AI</span>
+                </button>
 
                 {/* Emoji Quick Button */}
                 <div className="relative">
@@ -1809,7 +2388,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 <button
                   onClick={handleSend}
                   disabled={!inputText.trim() && attachedQueue.length === 0}
-                  title="Send message (Enter)"
+                  title={strings.sendBtnTitle}
                   className={`p-1.5 md:p-2 rounded-lg transition-all shrink-0 ${
                     inputText.trim() || attachedQueue.length > 0
                       ? 'bg-blue-600 text-white hover:bg-blue-500 shadow-md shadow-blue-500/20 active:scale-95'

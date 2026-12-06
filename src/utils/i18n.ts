@@ -150,6 +150,12 @@ export interface TranslationStrings {
   metaAiCopy: string;
   metaAiCopied: string;
   metaAiResponseLang: string;
+  metaAiChatSubtitle: string;
+  askMetaAiInline: string;
+  metaAiTypingPrompt: string;
+  metaAiInlineCardTitle: string;
+  metaAiDismissCard: string;
+  metaAiStreaming: string;
   metaAiSuggestions: string[];
 }
 
@@ -267,6 +273,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiCopy: 'Copy',
     metaAiCopied: 'Copied',
     metaAiResponseLang: 'Response language',
+    metaAiChatSubtitle: 'Ask a question or tap @meta in any chat',
+    askMetaAiInline: 'Ask Meta AI (@meta)',
+    metaAiTypingPrompt: 'Type a message or @meta <question>...',
+    metaAiInlineCardTitle: 'Meta AI Answer',
+    metaAiDismissCard: 'Close',
+    metaAiStreaming: 'Meta AI is answering...',
     metaAiSuggestions: [
       'Latest global tech & science news today',
       'What are the top universities in Rwanda & East Africa?',
@@ -388,6 +400,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiCopy: 'Koporora',
     metaAiCopied: 'Byakoporowe',
     metaAiResponseLang: 'Ururimi rw’igisubizo',
+    metaAiChatSubtitle: 'Baza ikibazo cyangwa wandike @meta mu kiganiro',
+    askMetaAiInline: 'Baza Meta AI (@meta)',
+    metaAiTypingPrompt: 'Andika ubutumwa cyangwa @meta <ikibazo>...',
+    metaAiInlineCardTitle: 'Igisubizo cya Meta AI',
+    metaAiDismissCard: 'Funga',
+    metaAiStreaming: 'Meta AI iri gusubiza...',
     metaAiSuggestions: [
       'Amakuru mashya y’ikoranabuhanga ku isi uyu munsi',
       'Za kaminuza zikomeye mu Rwanda no muri Afurika y’Iburasirazuba',
@@ -509,6 +527,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiCopy: 'Nakili',
     metaAiCopied: 'Imenakiliwa',
     metaAiResponseLang: 'Lugha ya majibu',
+    metaAiChatSubtitle: 'Uliza swali au andika @meta katika gumzo lolote',
+    askMetaAiInline: 'Uliza Meta AI (@meta)',
+    metaAiTypingPrompt: 'Andika ujumbe au @meta <swali>...',
+    metaAiInlineCardTitle: 'Jibu la Meta AI',
+    metaAiDismissCard: 'Funga',
+    metaAiStreaming: 'Meta AI inajibu...',
     metaAiSuggestions: [
       'Habari mpya za teknolojia na sayansi duniani leo',
       'Vyuo vikuu bora Afrika Mashariki na Rwanda',
@@ -630,6 +654,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiCopy: 'Copier',
     metaAiCopied: 'Copié',
     metaAiResponseLang: 'Langue de réponse',
+    metaAiChatSubtitle: 'Posez une question ou tapez @meta dans un salon',
+    askMetaAiInline: 'Demander à Meta AI (@meta)',
+    metaAiTypingPrompt: 'Message ou @meta <question>...',
+    metaAiInlineCardTitle: 'Réponse Meta AI',
+    metaAiDismissCard: 'Fermer',
+    metaAiStreaming: 'Meta AI répond...',
     metaAiSuggestions: [
       'Dernières actualités tech et scientifiques aujourd’hui',
       'Meilleures universités au Rwanda et en Afrique de l’Est',

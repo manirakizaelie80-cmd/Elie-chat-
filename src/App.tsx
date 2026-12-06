@@ -27,6 +27,7 @@ import {
   AppLanguage
 } from './types';
 import { getStoredLanguage, saveStoredLanguage, t } from './utils/i18n';
+import { META_AI_ROOM_ID } from './utils/metaAiClient';
 import { enableNetwork } from 'firebase/firestore';
 import { db, subscribeQuotaStatus, QuotaStatus } from './firebase';
 import { PeerMeshManager } from './utils/peerMesh';
@@ -984,7 +985,10 @@ export default function App() {
   useEffect(() => {
     const isGroup = activeDirectUserId === null;
     const targetId = isGroup ? activeRoomId : activeDirectUserId;
-    if (!targetId) return;
+    if (!targetId || targetId === META_AI_ROOM_ID) {
+      setMessages([]);
+      return;
+    }
 
     // Check if group is private and user is unauthorized (allow members and invited users full access to chat history)
     if (isGroup) {
@@ -1953,6 +1957,7 @@ export default function App() {
   const handleSendTyping = (isTyping: boolean) => {
     const isGroup = activeDirectUserId === null;
     const targetId = isGroup ? activeRoomId! : activeDirectUserId!;
+    if (!targetId || targetId === META_AI_ROOM_ID) return;
     if (peerMeshRef.current) {
       peerMeshRef.current.sendTyping(targetId, isGroup, isTyping);
     }
@@ -1985,7 +1990,20 @@ export default function App() {
   };
 
   // Filter messages for current active room or direct user
-  const currentRoom = rooms.find((r) => r.id === activeRoomId) || null;
+  const currentRoom: Room | null = useMemo(() => {
+    if (activeRoomId === META_AI_ROOM_ID) {
+      return {
+        id: META_AI_ROOM_ID,
+        name: strings.metaAiTitle,
+        description: strings.metaAiSubtitle,
+        type: 'text',
+        isPrivate: false,
+        createdById: 'system',
+        createdAt: 0,
+      };
+    }
+    return rooms.find((r) => r.id === activeRoomId) || null;
+  }, [activeRoomId, rooms, strings.metaAiTitle, strings.metaAiSubtitle]);
   const directUser = users.find((u) => u.id === activeDirectUserId) || null;
 
   const filteredMessages = messages.filter((m) => {
@@ -2421,9 +2439,15 @@ export default function App() {
         onClose={() => setIsMetaAiOpen(false)}
         language={language}
         onChangeLanguage={handleChangeLanguage}
-        activeChatTitle={activeDirectUserId ? directUser?.name : currentRoom?.name}
+        activeChatTitle={
+          activeDirectUserId
+            ? directUser?.name
+            : activeRoomId && activeRoomId !== META_AI_ROOM_ID
+            ? currentRoom?.name
+            : undefined
+        }
         onShareToChat={
-          activeDirectUserId || activeRoomId
+          activeDirectUserId || (activeRoomId && activeRoomId !== META_AI_ROOM_ID)
             ? (text) => {
                 handleSendMessage({
                   text: `✨ **Meta AI**\n${text}`,

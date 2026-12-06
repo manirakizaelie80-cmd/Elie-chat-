@@ -674,10 +674,28 @@ const LANGUAGE_NAMES: Record<string, string> = {
   fr: 'French (Français)',
 };
 
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedAiKey = '';
+let searchGroundingCooldownUntil = 0;
+
+interface CachedAiResponse {
+  answer: string;
+  sources: Array<{ title: string; uri: string }>;
+  cachedAt: number;
+}
+
+const AI_CACHE_TTL_MS = 10 * 60 * 1000;
+const AI_CACHE_MAX_ENTRIES = 200;
+const aiResponseCache = new Map<string, CachedAiResponse>();
+
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
-  return new GoogleGenAI({
+  if (cachedAiClient && cachedAiKey === apiKey) {
+    return cachedAiClient;
+  }
+  cachedAiKey = apiKey;
+  cachedAiClient = new GoogleGenAI({
     apiKey,
     httpOptions: {
       headers: {
@@ -685,9 +703,308 @@ function getGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+  return cachedAiClient;
 }
 
-// Meta AI Information Finder Endpoint (Server-Side Gemini API + Google Search Grounding)
+function makeAiCacheKey(langCode: string, query: string, history: Array<{ role?: string; text?: string }>): string {
+  const normalizedQuery = query.trim().toLowerCase().replace(/\s+/g, ' ');
+  const lastTurn = history.length > 0 ? String(history[history.length - 1]?.text || '').trim().toLowerCase().slice(0, 120) : '';
+  return `${langCode}::${lastTurn}::${normalizedQuery}`;
+}
+
+function getCachedAiResponse(key: string): CachedAiResponse | null {
+  const entry = aiResponseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > AI_CACHE_TTL_MS) {
+    aiResponseCache.delete(key);
+    return null;
+  }
+  // Refresh LRU insertion order
+  aiResponseCache.delete(key);
+  aiResponseCache.set(key, entry);
+  return entry;
+}
+
+function setCachedAiResponse(key: string, value: Omit<CachedAiResponse, 'cachedAt'>): void {
+  if (!value.answer.trim()) return;
+  if (aiResponseCache.size >= AI_CACHE_MAX_ENTRIES) {
+    const oldestKey = aiResponseCache.keys().next().value;
+    if (oldestKey) aiResponseCache.delete(oldestKey);
+  }
+  aiResponseCache.set(key, {
+    ...value,
+    cachedAt: Date.now(),
+  });
+}
+
+function buildMetaAiRequest(langCode: string, rawQuery: string, rawHistory: any[]) {
+  const targetLanguageName = LANGUAGE_NAMES[langCode];
+  const systemInstruction = [
+    'You are Meta AI inside Elie Chat, a helpful, fast, accurate information assistant designed to help people find reliable facts, explanations, current news, educational guidance, and local or global information.',
+    `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. Only use another language briefly if the user explicitly asks to translate something.`,
+    'Keep answers direct, well-structured with short paragraphs or bullet points, factual, and easy to read on both desktop and mobile screens.',
+    'When using search results, synthesize the facts clearly and concisely without fabricating details.',
+  ].join(' ');
+
+  const boundedHistory = rawHistory
+    .slice(-8)
+    .filter((item: any) => item && typeof item.text === 'string' && item.text.trim())
+    .map((item: any) => ({
+      role: item.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: String(item.text).slice(0, 1500) }],
+    }));
+
+  const contents = [
+    ...boundedHistory,
+    { role: 'user', parts: [{ text: rawQuery }] },
+  ];
+
+  return { systemInstruction, contents };
+}
+
+function extractGroundingSources(
+  rawChunks: any[] | undefined,
+  existingSources: Array<{ title: string; uri: string }> = [],
+  seenUris: Set<string> = new Set(existingSources.map((s) => s.uri))
+): Array<{ title: string; uri: string }> {
+  if (!Array.isArray(rawChunks)) return existingSources;
+  for (const chunk of rawChunks) {
+    const uri = chunk?.web?.uri;
+    const title = chunk?.web?.title;
+    if (uri && !seenUris.has(uri)) {
+      seenUris.add(uri);
+      existingSources.push({
+        title: title || uri,
+        uri,
+      });
+      if (existingSources.length >= 6) break;
+    }
+  }
+  return existingSources;
+}
+
+function mapGeminiError(err: any): { status: number; code?: string; error: string } {
+  const status = Number(err?.status || err?.code) || 500;
+  const message = String(err?.message || 'Failed to retrieve information from AI.');
+
+  if (
+    status === 400 ||
+    status === 403 ||
+    message.includes('API_KEY_INVALID') ||
+    message.includes('PERMISSION_DENIED')
+  ) {
+    return {
+      status: status === 400 ? 400 : 403,
+      code: 'API_KEY_INVALID',
+      error: 'Please check your Gemini API key in the Settings > Secrets panel.',
+    };
+  }
+
+  if (status === 429 || message.includes('RESOURCE_EXHAUSTED')) {
+    return {
+      status: 429,
+      code: 'RESOURCE_EXHAUSTED',
+      error: 'AI request quota reached temporarily. Please wait a moment and try again, or check Settings > Secrets.',
+    };
+  }
+
+  return {
+    status: status >= 400 && status < 600 ? status : 500,
+    error: message,
+  };
+}
+
+// Meta AI Streaming Information Finder Endpoint (SSE + LRU Cache + Search Grounding Cooldown)
+app.post('/api/ai/ask-stream', async (req, res) => {
+  const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
+  const langCode = typeof req.body?.language === 'string' && LANGUAGE_NAMES[req.body.language]
+    ? req.body.language
+    : 'en';
+  const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+
+  if (!rawQuery) {
+    return res.status(400).json({ error: 'Please enter a question or topic to search.' });
+  }
+  if (rawQuery.length > 2000) {
+    return res.status(400).json({ error: 'Question is too long (maximum 2000 characters).' });
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    return res.status(503).json({
+      error: 'Gemini API key is not configured yet. Please check or set GEMINI_API_KEY in the Settings > Secrets panel.',
+      code: 'API_KEY_MISSING',
+    });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const sendSse = (payload: Record<string, any>) => {
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    }
+  };
+
+  let clientClosed = false;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+    }
+  });
+
+  try {
+    const cacheKey = makeAiCacheKey(langCode, rawQuery, rawHistory);
+    const cached = getCachedAiResponse(cacheKey);
+    if (cached) {
+      sendSse({ type: 'chunk', text: cached.answer });
+      sendSse({
+        type: 'done',
+        answer: cached.answer,
+        sources: cached.sources,
+        language: langCode,
+        cached: true,
+      });
+      return res.end();
+    }
+
+    const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory);
+    const useSearchGrounding = Date.now() > searchGroundingCooldownUntil;
+
+    let fullAnswer = '';
+    const sources: Array<{ title: string; uri: string }> = [];
+    const seenUris = new Set<string>();
+
+    const extractChunkText = (chunk: any): string => {
+      try {
+        if (typeof chunk?.text === 'string' && chunk.text) {
+          return chunk.text;
+        }
+      } catch {
+        // chunk.text getter may throw if no text parts exist
+      }
+      const parts = chunk?.candidates?.[0]?.content?.parts;
+      if (Array.isArray(parts)) {
+        return parts
+          .filter((p: any) => p && typeof p.text === 'string' && !p.thought)
+          .map((p: any) => p.text)
+          .join('');
+      }
+      return '';
+    };
+
+    const runStream = async (withSearch: boolean) => {
+      const abortCtl = new AbortController();
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      if (withSearch) {
+        timeoutHandle = setTimeout(() => {
+          abortCtl.abort(new Error('SEARCH_TIMEOUT'));
+        }, 3500);
+      }
+
+      try {
+        const stream = await ai.models.generateContentStream({
+          model: 'gemini-4-hydrogen',
+          contents,
+          config: {
+            systemInstruction,
+            ...(withSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            abortSignal: abortCtl.signal,
+          },
+        });
+
+        for await (const chunk of stream) {
+          if (timeoutHandle) {
+            clearTimeout(timeoutHandle);
+            timeoutHandle = undefined;
+          }
+          if (clientClosed) break;
+          const deltaText = extractChunkText(chunk);
+          if (deltaText) {
+            fullAnswer += deltaText;
+            sendSse({ type: 'chunk', text: deltaText });
+          }
+          const rawChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
+          if (rawChunks) {
+            extractGroundingSources(rawChunks, sources, seenUris);
+          }
+        }
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      }
+    };
+
+    try {
+      await runStream(useSearchGrounding);
+      if (useSearchGrounding && !fullAnswer.trim() && !clientClosed) {
+        searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
+        await runStream(false);
+      }
+    } catch (streamErr: any) {
+      const errStatus = Number(streamErr?.status || streamErr?.code);
+      const errMsg = String(streamErr?.message || streamErr?.name || '');
+      if (useSearchGrounding && !fullAnswer && (errStatus === 429 || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('Abort') || errMsg.includes('SEARCH_TIMEOUT'))) {
+        searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
+        await runStream(false);
+      } else if (!fullAnswer) {
+        console.warn('Stream failed, falling back to generateContent:', errMsg);
+      } else {
+        throw streamErr;
+      }
+    }
+
+    // Fallback to standard generateContent if streaming yielded empty output
+    if (!fullAnswer.trim() && !clientClosed) {
+      const fallbackResp = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+      const fallbackText = fallbackResp.text?.trim() || '';
+      if (fallbackText) {
+        fullAnswer = fallbackText;
+        sendSse({ type: 'chunk', text: fallbackText });
+        extractGroundingSources(fallbackResp.candidates?.[0]?.groundingMetadata?.groundingChunks, sources, seenUris);
+      }
+    }
+
+    const finalAnswer = fullAnswer.trim();
+    if (!finalAnswer) {
+      sendSse({
+        type: 'error',
+        error: 'The AI did not return a text response. Please try rephrasing your question.',
+      });
+      return res.end();
+    }
+
+    setCachedAiResponse(cacheKey, { answer: finalAnswer, sources });
+    sendSse({
+      type: 'done',
+      answer: finalAnswer,
+      sources,
+      language: langCode,
+    });
+    return res.end();
+  } catch (err: any) {
+    console.error('Meta AI stream error:', err);
+    const mapped = mapGeminiError(err);
+    sendSse({
+      type: 'error',
+      error: mapped.error,
+      code: mapped.code,
+    });
+    return res.end();
+  }
+});
+
+// Meta AI Information Finder Endpoint (Server-Side Gemini API + Cache + Grounding Cooldown)
 app.post('/api/ai/ask', async (req, res) => {
   try {
     const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
@@ -711,26 +1028,19 @@ app.post('/api/ai/ask', async (req, res) => {
       });
     }
 
-    const targetLanguageName = LANGUAGE_NAMES[langCode];
-    const systemInstruction = [
-      'You are Meta AI inside Elie Chat, a helpful, accurate information assistant designed to help people find reliable facts, explanations, current news, educational guidance, and local or global information.',
-      `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. Only use another language briefly if the user explicitly asks to translate something.`,
-      'Keep answers clear, well-structured with short paragraphs or bullet points, factual, and easy to read on both desktop and mobile screens.',
-      'When using search results, synthesize the facts clearly and concisely without fabricating details.',
-    ].join(' ');
+    const cacheKey = makeAiCacheKey(langCode, rawQuery, rawHistory);
+    const cached = getCachedAiResponse(cacheKey);
+    if (cached) {
+      return res.json({
+        answer: cached.answer,
+        sources: cached.sources,
+        language: langCode,
+        cached: true,
+      });
+    }
 
-    const boundedHistory = rawHistory
-      .slice(-8)
-      .filter((item: any) => item && typeof item.text === 'string' && item.text.trim())
-      .map((item: any) => ({
-        role: item.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: String(item.text).slice(0, 1500) }],
-      }));
-
-    const contents = [
-      ...boundedHistory,
-      { role: 'user', parts: [{ text: rawQuery }] },
-    ];
+    const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory);
+    const useSearchGrounding = Date.now() > searchGroundingCooldownUntil;
 
     let response;
     try {
@@ -739,15 +1049,15 @@ app.post('/api/ai/ask', async (req, res) => {
         contents,
         config: {
           systemInstruction,
-          tools: [{ googleSearch: {} }],
+          ...(useSearchGrounding ? { tools: [{ googleSearch: {} }] } : {}),
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
     } catch (searchErr: any) {
       const errStatus = Number(searchErr?.status || searchErr?.code);
       const errMsg = String(searchErr?.message || '');
-      if (errStatus === 429 || errMsg.includes('RESOURCE_EXHAUSTED')) {
-        // Free-tier keys may have 0/limited quota for Search grounding; retry with real gemini-4-hydrogen without tool
+      if (useSearchGrounding && (errStatus === 429 || errMsg.includes('RESOURCE_EXHAUSTED'))) {
+        searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
         response = await ai.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents,
@@ -768,22 +1078,8 @@ app.post('/api/ai/ask', async (req, res) => {
       });
     }
 
-    const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-    const seenUris = new Set<string>();
-    const sources: Array<{ title: string; uri: string }> = [];
-
-    for (const chunk of rawChunks) {
-      const uri = chunk?.web?.uri;
-      const title = chunk?.web?.title;
-      if (uri && !seenUris.has(uri)) {
-        seenUris.add(uri);
-        sources.push({
-          title: title || uri,
-          uri,
-        });
-        if (sources.length >= 6) break;
-      }
-    }
+    const sources = extractGroundingSources(response.candidates?.[0]?.groundingMetadata?.groundingChunks);
+    setCachedAiResponse(cacheKey, { answer, sources });
 
     return res.json({
       answer,
@@ -792,30 +1088,10 @@ app.post('/api/ai/ask', async (req, res) => {
     });
   } catch (err: any) {
     console.error('Meta AI endpoint error:', err);
-    const status = Number(err?.status || err?.code) || 500;
-    const message = String(err?.message || 'Failed to retrieve information from AI.');
-
-    if (
-      status === 400 ||
-      status === 403 ||
-      message.includes('API_KEY_INVALID') ||
-      message.includes('PERMISSION_DENIED')
-    ) {
-      return res.status(status === 400 ? 400 : 403).json({
-        error: 'Please check your Gemini API key in the Settings > Secrets panel.',
-        code: 'API_KEY_INVALID',
-      });
-    }
-
-    if (status === 429 || message.includes('RESOURCE_EXHAUSTED')) {
-      return res.status(429).json({
-        error: 'AI request quota reached temporarily. Please wait a moment and try again, or check Settings > Secrets.',
-        code: 'RESOURCE_EXHAUSTED',
-      });
-    }
-
-    return res.status(status >= 400 && status < 600 ? status : 500).json({
-      error: message,
+    const mapped = mapGeminiError(err);
+    return res.status(mapped.status).json({
+      error: mapped.error,
+      ...(mapped.code ? { code: mapped.code } : {}),
     });
   }
 });

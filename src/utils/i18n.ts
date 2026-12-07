@@ -157,6 +157,7 @@ export interface TranslationStrings {
   metaAiInlineCardTitle: string;
   metaAiDismissCard: string;
   metaAiStreaming: string;
+  metaAiPrivateBadge: string;
   metaAiSuggestions: string[];
 }
 
@@ -281,6 +282,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiInlineCardTitle: 'Meta AI Answer',
     metaAiDismissCard: 'Close',
     metaAiStreaming: 'Meta AI is answering...',
+    metaAiPrivateBadge: 'Private · Only you',
     metaAiSuggestions: [
       'Latest global tech & science news today',
       'What are the top universities in Rwanda & East Africa?',
@@ -409,6 +411,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiInlineCardTitle: 'Igisubizo cya Meta AI',
     metaAiDismissCard: 'Funga',
     metaAiStreaming: 'Meta AI iri gusubiza...',
+    metaAiPrivateBadge: 'Ibanga · Wowe wenyine',
     metaAiSuggestions: [
       'Amakuru mashya y’ikoranabuhanga ku isi uyu munsi',
       'Za kaminuza zikomeye mu Rwanda no muri Afurika y’Iburasirazuba',
@@ -537,6 +540,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiInlineCardTitle: 'Jibu la Meta AI',
     metaAiDismissCard: 'Funga',
     metaAiStreaming: 'Meta AI inajibu...',
+    metaAiPrivateBadge: 'Faragha · Wewe tu',
     metaAiSuggestions: [
       'Habari mpya za teknolojia na sayansi duniani leo',
       'Vyuo vikuu bora Afrika Mashariki na Rwanda',
@@ -665,6 +669,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiInlineCardTitle: 'Réponse Meta AI',
     metaAiDismissCard: 'Fermer',
     metaAiStreaming: 'Meta AI répond...',
+    metaAiPrivateBadge: 'Privé · Vous seul',
     metaAiSuggestions: [
       'Dernières actualités tech et scientifiques aujourd’hui',
       'Meilleures universités au Rwanda et en Afrique de l’Est',

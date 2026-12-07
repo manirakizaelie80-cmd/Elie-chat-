@@ -7,11 +7,11 @@ import {
   Copy,
   Check,
   Trash2,
-  Share2,
   Loader2,
   AlertCircle,
   Globe,
   Search,
+  Lock,
 } from 'lucide-react';
 import { AppLanguage } from '../types';
 import { LANGUAGE_OPTIONS, t } from '../utils/i18n';
@@ -29,10 +29,9 @@ export type { MetaAiEntry, MetaAiSource } from '../utils/metaAiClient';
 interface MetaAiModalProps {
   isOpen: boolean;
   onClose: () => void;
+  userId: string;
   language: AppLanguage;
   onChangeLanguage: (lang: AppLanguage) => void;
-  onShareToChat?: (text: string) => void;
-  activeChatTitle?: string;
 }
 
 function renderFormattedText(text: string): React.ReactNode {
@@ -77,38 +76,47 @@ function renderFormattedText(text: string): React.ReactNode {
 export const MetaAiModal: React.FC<MetaAiModalProps> = ({
   isOpen,
   onClose,
+  userId,
   language,
   onChangeLanguage,
-  onShareToChat,
-  activeChatTitle,
 }) => {
   const strings = t(language);
-  const [entries, setEntries] = useState<MetaAiEntry[]>(() => loadMetaAiHistory());
+  const [entries, setEntries] = useState<MetaAiEntry[]>(() => loadMetaAiHistory(userId));
   const [query, setQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [sharedId, setSharedId] = useState<string | null>(null);
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const isStreamingLocallyRef = useRef(false);
 
-  // Sync with in-app Meta AI chat history
+  // Reload strictly scoped per-user Meta AI history when the logged-in user changes
   useEffect(() => {
-    const handleSync = () => {
+    abortControllerRef.current?.abort();
+    isStreamingLocallyRef.current = false;
+    setIsLoading(false);
+    setErrorMsg(null);
+    setEntries(loadMetaAiHistory(userId));
+  }, [userId]);
+
+  // Sync with in-app Meta AI chat history for this user only
+  useEffect(() => {
+    const handleSync = (event: Event) => {
       if (isStreamingLocallyRef.current) return;
-      setEntries(loadMetaAiHistory());
+      const evtUserId = (event as CustomEvent<{ userId?: string }>)?.detail?.userId;
+      if (evtUserId && evtUserId !== userId) return;
+      setEntries(loadMetaAiHistory(userId));
     };
     window.addEventListener(META_AI_SYNC_EVENT, handleSync);
     return () => window.removeEventListener(META_AI_SYNC_EVENT, handleSync);
-  }, []);
+  }, [userId]);
 
   useEffect(() => {
     if (!isOpen) return;
     if (!isStreamingLocallyRef.current) {
-      setEntries(loadMetaAiHistory());
+      setEntries(loadMetaAiHistory(userId));
     }
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     const focusTimer = setTimeout(() => inputRef.current?.focus(), 80);
@@ -120,7 +128,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
       clearTimeout(focusTimer);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, userId]);
 
   useEffect(() => {
     if (isOpen) {
@@ -169,6 +177,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
     setIsLoading(true);
 
     await streamMetaAiQuestion({
+      userId,
       query: clean,
       language,
       history: priorHistory,
@@ -189,7 +198,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
               ? { ...item, text: finalAnswer, sources, isStreaming: false }
               : item
           );
-          saveMetaAiHistory(updated);
+          saveMetaAiHistory(updated, userId);
           return updated;
         });
       },
@@ -199,7 +208,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
         setErrorMsg(errText);
         setEntries((prev) => {
           const cleaned = prev.filter((item) => item.id !== assistantId);
-          saveMetaAiHistory(cleaned);
+          saveMetaAiHistory(cleaned, userId);
           return cleaned;
         });
       },
@@ -210,13 +219,6 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedId(id);
     setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1800);
-  };
-
-  const handleShare = (id: string, text: string) => {
-    if (!onShareToChat) return;
-    onShareToChat(text);
-    setSharedId(id);
-    setTimeout(() => setSharedId((curr) => (curr === id ? null : curr)), 2000);
   };
 
   return (
@@ -237,12 +239,16 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
               </div>
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <h2 className="text-sm font-bold text-white tracking-tight truncate">
                   {strings.metaAiTitle}
                 </h2>
                 <span className="px-2 py-0.5 text-[10px] font-semibold rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
                   {strings.metaAiBadge}
+                </span>
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+                  <Lock className="w-2.5 h-2.5 text-emerald-400" />
+                  {strings.metaAiPrivateBadge}
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 truncate">
@@ -261,7 +267,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                   setIsLoading(false);
                   setEntries([]);
                   setErrorMsg(null);
-                  clearMetaAiHistory();
+                  clearMetaAiHistory(userId);
                 }}
                 title={strings.metaAiClear}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-colors flex items-center gap-1 text-xs"
@@ -411,49 +417,27 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                       </div>
                     )}
 
-                    {/* Copy & Share to Active Chat */}
-                    {!isUser && !entry.isStreaming && entry.text && (
-                      <div className="pt-1.5 flex items-center gap-2 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(entry.id, entry.text)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[10px] font-medium text-slate-300 transition-colors"
-                        >
-                          {copiedId === entry.id ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-400" />
-                              <span className="text-emerald-300">{strings.metaAiCopied}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" />
-                              <span>{strings.metaAiCopy}</span>
-                            </>
-                          )}
-                        </button>
-
-                        {onShareToChat && (
-                          <button
-                            type="button"
-                            onClick={() => handleShare(entry.id, entry.text)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/30 text-[10px] font-medium text-blue-300 transition-colors"
-                            title={activeChatTitle ? `${strings.metaAiSendToChat}: ${activeChatTitle}` : strings.metaAiSendToChat}
-                          >
-                            {sharedId === entry.id ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-400" />
-                                <span className="text-emerald-300">{strings.metaAiSentToChat}</span>
-                              </>
-                            ) : (
-                              <>
-                                <Share2 className="w-3 h-3" />
-                                <span>{strings.metaAiSendToChat}</span>
-                              </>
-                            )}
-                          </button>
+                        {!isUser && !entry.isStreaming && entry.text && (
+                          <div className="pt-1.5 flex items-center gap-2 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(entry.id, entry.text)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-[10px] font-medium text-slate-300 transition-colors"
+                            >
+                              {copiedId === entry.id ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  <span className="text-emerald-300">{strings.metaAiCopied}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>{strings.metaAiCopy}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
                         )}
-                      </div>
-                    )}
                   </div>
                 </div>
               );

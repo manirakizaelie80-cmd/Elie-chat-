@@ -34,7 +34,6 @@ import {
   Camera,
   Maximize2,
   Copy,
-  Share2,
   ExternalLink,
   Search
 } from 'lucide-react';
@@ -212,34 +211,50 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     fileSize?: number;
   } | null>(null);
 
-  // Dedicated Meta AI conversation state (synced with right-hand Meta AI drawer)
-  const [metaAiEntries, setMetaAiEntries] = useState<MetaAiEntry[]>(() => loadMetaAiHistory());
+  // Dedicated Meta AI conversation state (strictly private & scoped per currentUser.id)
+  const [metaAiEntries, setMetaAiEntries] = useState<MetaAiEntry[]>(() => loadMetaAiHistory(currentUser.id));
   const [metaAiLoading, setMetaAiLoading] = useState(false);
   const [metaAiError, setMetaAiError] = useState<string | null>(null);
   const [metaCopiedId, setMetaCopiedId] = useState<string | null>(null);
   const metaAbortRef = useRef<AbortController | null>(null);
   const metaStreamingLocallyRef = useRef(false);
 
-  // Inline @meta assistant card state inside any regular Room or 1-on-1 DM
+  // Inline @meta assistant card state inside any regular Room or 1-on-1 DM (private to currentUser only)
   const [inlineMetaQuery, setInlineMetaQuery] = useState<string | null>(null);
   const [inlineMetaAnswer, setInlineMetaAnswer] = useState('');
   const [inlineMetaSources, setInlineMetaSources] = useState<MetaAiSource[]>([]);
   const [inlineMetaStreaming, setInlineMetaStreaming] = useState(false);
   const [inlineMetaError, setInlineMetaError] = useState<string | null>(null);
   const [inlineCopied, setInlineCopied] = useState(false);
-  const [inlineShared, setInlineShared] = useState(false);
   const inlineAbortRef = useRef<AbortController | null>(null);
 
   const composerInputRef = useRef<HTMLTextAreaElement | null>(null);
 
+  // Reload strictly scoped Meta AI history & cancel in-flight requests if currentUser changes
   useEffect(() => {
-    const syncEntries = () => {
+    metaAbortRef.current?.abort();
+    inlineAbortRef.current?.abort();
+    metaStreamingLocallyRef.current = false;
+    setMetaAiLoading(false);
+    setMetaAiError(null);
+    setMetaAiEntries(loadMetaAiHistory(currentUser.id));
+    setInlineMetaQuery(null);
+    setInlineMetaAnswer('');
+    setInlineMetaSources([]);
+    setInlineMetaStreaming(false);
+    setInlineMetaError(null);
+  }, [currentUser.id]);
+
+  useEffect(() => {
+    const syncEntries = (event: Event) => {
       if (metaStreamingLocallyRef.current) return;
-      setMetaAiEntries(loadMetaAiHistory());
+      const evtUserId = (event as CustomEvent<{ userId?: string }>)?.detail?.userId;
+      if (evtUserId && evtUserId !== currentUser.id) return;
+      setMetaAiEntries(loadMetaAiHistory(currentUser.id));
     };
     window.addEventListener(META_AI_SYNC_EVENT, syncEntries);
     return () => window.removeEventListener(META_AI_SYNC_EVENT, syncEntries);
-  }, []);
+  }, [currentUser.id]);
 
   // Reset inline @meta assistant card when switching conversations
   useEffect(() => {
@@ -557,6 +572,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setMetaAiLoading(true);
 
     await streamMetaAiQuestion({
+      userId: currentUser.id,
       query: clean,
       language,
       history: priorHistory,
@@ -577,7 +593,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               ? { ...item, text: finalAnswer, sources, isStreaming: false }
               : item
           );
-          saveMetaAiHistory(updated);
+          saveMetaAiHistory(updated, currentUser.id);
           return updated;
         });
       },
@@ -587,7 +603,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         setMetaAiError(errText);
         setMetaAiEntries((prev) => {
           const cleaned = prev.filter((item) => item.id !== assistantId);
-          saveMetaAiHistory(cleaned);
+          saveMetaAiHistory(cleaned, currentUser.id);
           return cleaned;
         });
       },
@@ -613,9 +629,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setInlineMetaError(null);
     setInlineMetaStreaming(true);
     setInlineCopied(false);
-    setInlineShared(false);
 
     await streamMetaAiQuestion({
+      userId: currentUser.id,
       query: clean,
       language,
       history: [],
@@ -1046,9 +1062,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 {isMetaAiChat ? strings.metaAiTitle : (targetTitle || 'Elie Chat')}
               </h2>
               {isMetaAiChat && (
-                <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 font-semibold border border-cyan-500/30 shrink-0">
-                  {strings.metaAiBadge}
-                </span>
+                <>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 font-semibold border border-cyan-500/30 shrink-0">
+                    {strings.metaAiBadge}
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700 flex items-center gap-0.5 shrink-0">
+                    <Lock className="w-2.5 h-2.5 text-emerald-400" /> {strings.metaAiPrivateBadge}
+                  </span>
+                </>
               )}
               {isRoom && !isMetaAiChat && currentRoom?.isPrivate && (
                 <span className="text-[10px] px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 border border-slate-700 flex items-center gap-0.5 shrink-0">
@@ -1121,7 +1142,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   setMetaAiLoading(false);
                   setMetaAiEntries([]);
                   setMetaAiError(null);
-                  clearMetaAiHistory();
+                  clearMetaAiHistory(currentUser.id);
                 }}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-red-300 rounded-lg text-xs font-medium border border-slate-700/60 transition-colors"
                 title={strings.metaAiClear}
@@ -1828,6 +1849,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 <span className="text-xs font-bold text-cyan-300 truncate">
                   {strings.metaAiInlineCardTitle}
                 </span>
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-slate-800 text-[10px] text-slate-300 border border-slate-700 shrink-0">
+                  <Lock className="w-2.5 h-2.5 text-emerald-400" />
+                  {strings.metaAiPrivateBadge}
+                </span>
                 {inlineMetaQuery && (
                   <span className="text-[11px] text-slate-400 truncate">
                     · “{inlineMetaQuery}”
@@ -1908,30 +1933,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     <>
                       <Copy className="w-3 h-3" />
                       <span>{strings.metaAiCopy}</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSendMessage({
-                      text: `✨ **Meta AI** (${inlineMetaQuery || ''})\n${inlineMetaAnswer}`,
-                      status: 'sent',
-                    });
-                    setInlineShared(true);
-                    setTimeout(() => setInlineShared(false), 1800);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-[11px] font-medium text-blue-200 transition-colors"
-                >
-                  {inlineShared ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-400" />
-                      <span className="text-emerald-300">{strings.metaAiSentToChat}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Share2 className="w-3 h-3" />
-                      <span>{strings.metaAiSendToChat}</span>
                     </>
                   )}
                 </button>

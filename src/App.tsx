@@ -2059,7 +2059,7 @@ export default function App() {
         name: strings.metaAiTitle,
         description: strings.metaAiSubtitle,
         type: 'text',
-        isPrivate: false,
+        isPrivate: true,
         createdById: 'system',
         createdAt: 0,
       };
@@ -2509,28 +2509,13 @@ export default function App() {
         />
       )}
 
-      {/* Meta AI Information Assistant Drawer (Top-Right Trigger) */}
+      {/* Meta AI Information Assistant Drawer (Private per User) */}
       <MetaAiModal
         isOpen={isMetaAiOpen}
         onClose={() => setIsMetaAiOpen(false)}
+        userId={currentUser.id}
         language={language}
         onChangeLanguage={handleChangeLanguage}
-        activeChatTitle={
-          activeDirectUserId
-            ? directUser?.name
-            : activeRoomId && activeRoomId !== META_AI_ROOM_ID
-            ? currentRoom?.name
-            : undefined
-        }
-        onShareToChat={
-          activeDirectUserId || (activeRoomId && activeRoomId !== META_AI_ROOM_ID)
-            ? (text) => {
-                handleSendMessage({
-                  text: `✨ **Meta AI**\n${text}`,
-                }).catch(console.error);
-              }
-            : undefined
-        }
       />
     </div>
   );

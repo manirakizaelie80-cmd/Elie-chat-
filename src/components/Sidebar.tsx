@@ -129,21 +129,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [groupFilter, setGroupFilter] = useState<'all' | 'created' | 'joined' | 'invited'>('all');
   const [metaAiPreview, setMetaAiPreview] = useState<string>(() => {
-    const history = loadMetaAiHistory();
+    const history = loadMetaAiHistory(currentUserId);
     const last = history[history.length - 1];
     return last?.text || '';
   });
   const strings = t(language);
 
   React.useEffect(() => {
-    const syncMetaPreview = () => {
-      const history = loadMetaAiHistory();
+    const syncMetaPreview = (event?: Event) => {
+      const evtUserId = (event as CustomEvent<{ userId?: string }>)?.detail?.userId;
+      if (evtUserId && evtUserId !== currentUserId) return;
+      const history = loadMetaAiHistory(currentUserId);
       const last = history[history.length - 1];
       setMetaAiPreview(last?.text || '');
     };
+    syncMetaPreview();
     window.addEventListener(META_AI_SYNC_EVENT, syncMetaPreview);
     return () => window.removeEventListener(META_AI_SYNC_EVENT, syncMetaPreview);
-  }, []);
+  }, [currentUserId]);
 
   // Filter out current user from direct users
   const otherUsers = users.filter((u) => u.id !== currentUserId);
@@ -454,12 +457,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="min-w-0 text-left flex-1">
                 <div className="flex items-center gap-1.5">
                   <span className="font-bold text-white truncate">{strings.metaAiTitle}</span>
+                  <Lock className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
                   <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold shrink-0">
                     {strings.metaAiBadge}
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-400 truncate">
-                  {metaAiPreview || strings.metaAiChatSubtitle}
+                  {metaAiPreview || strings.metaAiPrivateBadge}
                 </p>
               </div>
             </div>

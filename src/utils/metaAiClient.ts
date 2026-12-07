@@ -1,9 +1,18 @@
 import { AppLanguage } from '../types';
 
 export const META_AI_ROOM_ID = 'meta-ai-assistant';
-export const META_AI_HISTORY_KEY = 'elie_chat_meta_ai_history';
-export const META_AI_CACHE_KEY = 'elie_chat_meta_ai_cache';
 export const META_AI_SYNC_EVENT = 'elie-meta-ai-updated';
+
+const LEGACY_HISTORY_KEY = 'elie_chat_meta_ai_history';
+const LEGACY_CACHE_KEY = 'elie_chat_meta_ai_cache';
+
+function getUserHistoryStorageKey(userId: string): string {
+  return `elie_chat_meta_ai_history_v2_${userId.trim()}`;
+}
+
+function getUserCacheStorageKey(userId: string): string {
+  return `elie_chat_meta_ai_cache_v2_${userId.trim()}`;
+}
 
 export interface MetaAiSource {
   title: string;
@@ -31,7 +40,18 @@ const CLIENT_DISK_TTL_MS = 24 * 60 * 60 * 1000;
 const CLIENT_DISK_MAX_ENTRIES = 50;
 const clientAnswerCache = new Map<string, ClientCacheEntry>();
 
+function purgeLegacySharedStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(LEGACY_HISTORY_KEY);
+    localStorage.removeItem(LEGACY_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function buildClientCacheKey(
+  userId: string,
   language: AppLanguage,
   query: string,
   history: Array<{ role: 'user' | 'assistant'; text: string }>
@@ -39,13 +59,13 @@ function buildClientCacheKey(
   const normalized = query.trim().toLowerCase().replace(/\s+/g, ' ');
   const lastTurn =
     history.length > 0 ? history[history.length - 1].text.trim().toLowerCase().slice(0, 120) : '';
-  return `${language}::${lastTurn}::${normalized}`;
+  return `${userId.trim()}::${language}::${lastTurn}::${normalized}`;
 }
 
-function readPersistentCache(): Record<string, ClientCacheEntry> {
-  if (typeof window === 'undefined') return {};
+function readPersistentCache(userId: string): Record<string, ClientCacheEntry> {
+  if (typeof window === 'undefined' || !userId.trim()) return {};
   try {
-    const raw = localStorage.getItem(META_AI_CACHE_KEY);
+    const raw = localStorage.getItem(getUserCacheStorageKey(userId));
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -54,14 +74,15 @@ function readPersistentCache(): Record<string, ClientCacheEntry> {
   }
 }
 
-function getCachedMetaAiAnswer(cacheKey: string): ClientCacheEntry | null {
+function getCachedMetaAiAnswer(userId: string, cacheKey: string): ClientCacheEntry | null {
+  if (!userId.trim()) return null;
   const now = Date.now();
   const mem = clientAnswerCache.get(cacheKey);
   if (mem && now - mem.cachedAt <= CLIENT_MEMORY_TTL_MS) {
     return mem;
   }
 
-  const disk = readPersistentCache();
+  const disk = readPersistentCache(userId);
   const diskEntry = disk[cacheKey];
   if (diskEntry && typeof diskEntry.answer === 'string' && now - diskEntry.cachedAt <= CLIENT_DISK_TTL_MS) {
     clientAnswerCache.set(cacheKey, diskEntry);
@@ -70,8 +91,13 @@ function getCachedMetaAiAnswer(cacheKey: string): ClientCacheEntry | null {
   return null;
 }
 
-function saveCachedMetaAiAnswer(cacheKey: string, answer: string, sources: MetaAiSource[]): void {
-  if (!answer.trim()) return;
+function saveCachedMetaAiAnswer(
+  userId: string,
+  cacheKey: string,
+  answer: string,
+  sources: MetaAiSource[]
+): void {
+  if (!userId.trim() || !answer.trim()) return;
   const entry: ClientCacheEntry = {
     answer: answer.trim(),
     sources,
@@ -86,13 +112,13 @@ function saveCachedMetaAiAnswer(cacheKey: string, answer: string, sources: MetaA
 
   if (typeof window !== 'undefined') {
     try {
-      const disk = readPersistentCache();
+      const disk = readPersistentCache(userId);
       disk[cacheKey] = entry;
       const entries = Object.entries(disk)
         .filter(([, v]) => v && typeof v.answer === 'string' && Date.now() - v.cachedAt <= CLIENT_DISK_TTL_MS)
         .sort((a, b) => b[1].cachedAt - a[1].cachedAt)
         .slice(0, CLIENT_DISK_MAX_ENTRIES);
-      localStorage.setItem(META_AI_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+      localStorage.setItem(getUserCacheStorageKey(userId), JSON.stringify(Object.fromEntries(entries)));
     } catch {
       // ignore storage quota errors
     }
@@ -125,7 +151,10 @@ function isNetworkFailure(err: any): boolean {
     msg.includes('network') ||
     msg.includes('err_incomplete_chunked_encoding') ||
     msg.includes('http2') ||
-    msg.includes('aborted')
+    msg.includes('aborted') ||
+    msg.includes('stream_connect_timeout') ||
+    msg.includes('request_timeout') ||
+    msg.includes('model_timeout')
   );
 }
 
@@ -136,10 +165,27 @@ function formatFriendlyNetworkError(): string {
   return 'Weak or interrupted internet connection. Please check your mobile data signal and tap Ask again.';
 }
 
-export function loadMetaAiHistory(): MetaAiEntry[] {
-  if (typeof window === 'undefined') return [];
+function formatFriendlyHttpError(status: number, serverMessage?: string): string {
+  if (serverMessage && !/^request failed/i.test(serverMessage)) {
+    return serverMessage;
+  }
+  if (status === 429) {
+    return 'Meta AI is busy right now. Please wait a few seconds and tap Ask again.';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return 'Meta AI took too long or the connection briefly dropped. Please tap Ask again.';
+  }
+  if (status >= 500) {
+    return 'Meta AI could not complete that request right now. Please tap Ask again.';
+  }
+  return serverMessage || 'Could not complete your request. Please try again.';
+}
+
+export function loadMetaAiHistory(userId: string): MetaAiEntry[] {
+  if (typeof window === 'undefined' || !userId?.trim()) return [];
+  purgeLegacySharedStorage();
   try {
-    const raw = localStorage.getItem(META_AI_HISTORY_KEY);
+    const raw = localStorage.getItem(getUserHistoryStorageKey(userId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -151,31 +197,39 @@ export function loadMetaAiHistory(): MetaAiEntry[] {
   }
 }
 
-export function saveMetaAiHistory(entries: MetaAiEntry[]): void {
-  if (typeof window === 'undefined') return;
+export function saveMetaAiHistory(entries: MetaAiEntry[], userId: string): void {
+  if (typeof window === 'undefined' || !userId?.trim()) return;
   try {
     const clean = entries
       .filter((item) => !item.isStreaming || item.text.trim().length > 0)
       .slice(-40)
       .map((item) => ({ ...item, isStreaming: false }));
-    localStorage.setItem(META_AI_HISTORY_KEY, JSON.stringify(clean));
-    window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT));
+    localStorage.setItem(getUserHistoryStorageKey(userId), JSON.stringify(clean));
+    window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT, { detail: { userId: userId.trim() } }));
   } catch {
     // ignore storage quota errors
   }
 }
 
-export function clearMetaAiHistory(): void {
-  if (typeof window === 'undefined') return;
+export function clearMetaAiHistory(userId: string): void {
+  if (typeof window === 'undefined' || !userId?.trim()) return;
   try {
-    localStorage.removeItem(META_AI_HISTORY_KEY);
-    window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT));
+    localStorage.removeItem(getUserHistoryStorageKey(userId));
+    localStorage.removeItem(getUserCacheStorageKey(userId));
+    const prefix = `${userId.trim()}::`;
+    for (const key of clientAnswerCache.keys()) {
+      if (key.startsWith(prefix)) {
+        clientAnswerCache.delete(key);
+      }
+    }
+    window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT, { detail: { userId: userId.trim() } }));
   } catch {
     // ignore
   }
 }
 
 export interface StreamMetaAiOptions {
+  userId: string;
   query: string;
   language: AppLanguage;
   history?: Array<{ role: 'user' | 'assistant'; text: string }>;
@@ -226,11 +280,8 @@ async function fetchCompactMetaAi({
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const err = new Error(data.error || `Request failed (${res.status})`) as Error & { status?: number };
+        const err = new Error(formatFriendlyHttpError(res.status, data?.error)) as Error & { status?: number };
         err.status = res.status;
-        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-          throw err;
-        }
         throw err;
       }
 
@@ -243,7 +294,7 @@ async function fetchCompactMetaAi({
       return { answer, sources };
     } catch (err: any) {
       lastError = err;
-      if (signal?.aborted || err?.name === 'AbortError' && signal?.aborted) {
+      if (signal?.aborted || (err?.name === 'AbortError' && signal?.aborted)) {
         throw err;
       }
       const status = Number(err?.status);
@@ -263,6 +314,7 @@ async function fetchCompactMetaAi({
 }
 
 export async function streamMetaAiQuestion({
+  userId,
   query,
   language,
   history = [],
@@ -272,6 +324,7 @@ export async function streamMetaAiQuestion({
   onError,
 }: StreamMetaAiOptions): Promise<void> {
   const cleanQuery = query.trim();
+  const safeUserId = (userId || '').trim();
   if (!cleanQuery) {
     onError('Please enter a question or topic.');
     return;
@@ -285,8 +338,11 @@ export async function streamMetaAiQuestion({
       text: item.text.slice(0, lowBandwidth ? 300 : 600),
     }));
 
-  const cacheKey = buildClientCacheKey(language, cleanQuery, compactHistory);
-  const cached = getCachedMetaAiAnswer(cacheKey) || getCachedMetaAiAnswer(buildClientCacheKey(language, cleanQuery, []));
+  const cacheKey = safeUserId ? buildClientCacheKey(safeUserId, language, cleanQuery, compactHistory) : '';
+  const emptyHistoryKey = safeUserId ? buildClientCacheKey(safeUserId, language, cleanQuery, []) : '';
+  const cached = safeUserId
+    ? getCachedMetaAiAnswer(safeUserId, cacheKey) || getCachedMetaAiAnswer(safeUserId, emptyHistoryKey)
+    : null;
   if (cached) {
     onChunk(cached.answer, cached.answer);
     onDone(cached.answer, cached.sources);
@@ -308,7 +364,7 @@ export async function streamMetaAiQuestion({
         lowBandwidth: true,
         signal,
       });
-      saveCachedMetaAiAnswer(cacheKey, answer, sources);
+      if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
       onChunk(answer, answer);
       onDone(answer, sources);
     } catch (err: any) {
@@ -322,7 +378,7 @@ export async function streamMetaAiQuestion({
   const streamController = new AbortController();
   let firstChunkTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
     streamController.abort(new Error('STREAM_CONNECT_TIMEOUT'));
-  }, 11000);
+  }, 13500);
   const onParentAbort = () => streamController.abort(signal?.reason);
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -346,13 +402,13 @@ export async function streamMetaAiQuestion({
     if (!response.ok) {
       const errData = await response.json().catch(() => ({}));
       const status = response.status;
+      const friendlyMsg = formatFriendlyHttpError(status, errData?.error);
       // Only fail immediately for non-retryable client errors like 400/403
       if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
-        const msg: string = errData.error || `Request failed (${status})`;
-        serverErrorMessage = msg;
-        throw new Error(msg);
+        serverErrorMessage = friendlyMsg;
+        throw new Error(friendlyMsg);
       }
-      throw new Error(errData.error || `Stream unavailable (${status})`);
+      throw new Error(friendlyMsg);
     }
 
     if (!response.body) {
@@ -364,7 +420,7 @@ export async function streamMetaAiQuestion({
       const answer = typeof data.answer === 'string' ? data.answer.trim() : '';
       const sources = Array.isArray(data.sources) ? data.sources : [];
       if (!answer) throw new Error(data.error || 'No answer returned.');
-      saveCachedMetaAiAnswer(cacheKey, answer, sources);
+      if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
       onChunk(answer, answer);
       onDone(answer, sources);
       return;
@@ -403,8 +459,8 @@ export async function streamMetaAiQuestion({
         const finalAnswer =
           typeof evt.answer === 'string' && evt.answer.trim() ? evt.answer.trim() : accumulated.trim();
         const sources: MetaAiSource[] = Array.isArray(evt.sources) ? evt.sources : [];
-        if (finalAnswer) {
-          saveCachedMetaAiAnswer(cacheKey, finalAnswer, sources);
+        if (finalAnswer && safeUserId) {
+          saveCachedMetaAiAnswer(safeUserId, cacheKey, finalAnswer, sources);
         }
         onDone(finalAnswer, sources);
       } else if (evt.type === 'error') {
@@ -438,7 +494,7 @@ export async function streamMetaAiQuestion({
 
     if (accumulated.trim().length > 0) {
       const finalAnswer = accumulated.trim();
-      saveCachedMetaAiAnswer(cacheKey, finalAnswer, []);
+      if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, finalAnswer, []);
       onDone(finalAnswer, []);
       return;
     }
@@ -453,16 +509,16 @@ export async function streamMetaAiQuestion({
       return;
     }
 
-    // Automatic low-bandwidth fallback to compact /api/ai/ask
+    // Automatic fallback to compact /api/ai/ask
     try {
       const { answer, sources } = await fetchCompactMetaAi({
         query: cleanQuery,
         language,
         history: compactHistory.slice(-2),
-        lowBandwidth: true,
+        lowBandwidth: isLowBandwidthConnection(),
         signal,
       });
-      saveCachedMetaAiAnswer(cacheKey, answer, sources);
+      if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
       onChunk(answer, answer);
       onDone(answer, sources);
     } catch (fallbackErr: any) {

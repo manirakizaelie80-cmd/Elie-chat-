@@ -677,6 +677,7 @@ const LANGUAGE_NAMES: Record<string, string> = {
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedAiKey = '';
 let searchGroundingCooldownUntil = 0;
+let hydrogenCooldownUntil = 0;
 
 interface CachedAiResponse {
   answer: string;
@@ -719,7 +720,6 @@ function getCachedAiResponse(key: string): CachedAiResponse | null {
     aiResponseCache.delete(key);
     return null;
   }
-  // Refresh LRU insertion order
   aiResponseCache.delete(key);
   aiResponseCache.set(key, entry);
   return entry;
@@ -737,21 +737,31 @@ function setCachedAiResponse(key: string, value: Omit<CachedAiResponse, 'cachedA
   });
 }
 
-function buildMetaAiRequest(langCode: string, rawQuery: string, rawHistory: any[]) {
+function buildMetaAiRequest(
+  langCode: string,
+  rawQuery: string,
+  rawHistory: any[],
+  lowBandwidth = false
+) {
   const targetLanguageName = LANGUAGE_NAMES[langCode];
-  const systemInstruction = [
+  const systemParts = [
     'You are Meta AI inside Elie Chat, a helpful, fast, accurate information assistant designed to help people find reliable facts, explanations, current news, educational guidance, and local or global information.',
     `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. Only use another language briefly if the user explicitly asks to translate something.`,
-    'Keep answers direct, well-structured with short paragraphs or bullet points, factual, and easy to read on both desktop and mobile screens.',
+    lowBandwidth
+      ? 'LOW-DATA MODE: Be concise, direct, and lightweight (2 short paragraphs or 3-5 brief bullet points) so the answer loads quickly on slow mobile internet.'
+      : 'Keep answers direct, well-structured with short paragraphs or bullet points, factual, and easy to read on both desktop and mobile screens.',
     'When using search results, synthesize the facts clearly and concisely without fabricating details.',
-  ].join(' ');
+  ];
+  const systemInstruction = systemParts.join(' ');
 
+  const maxTurns = lowBandwidth ? 2 : 6;
+  const maxTurnChars = lowBandwidth ? 350 : 1200;
   const boundedHistory = rawHistory
-    .slice(-8)
+    .slice(-maxTurns)
     .filter((item: any) => item && typeof item.text === 'string' && item.text.trim())
     .map((item: any) => ({
       role: item.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: String(item.text).slice(0, 1500) }],
+      parts: [{ text: String(item.text).slice(0, maxTurnChars) }],
     }));
 
   const contents = [
@@ -783,6 +793,37 @@ function extractGroundingSources(
   return existingSources;
 }
 
+function isRetryableModelErr(err: any): boolean {
+  const status = Number(err?.status || err?.code);
+  const msg = String(err?.message || err?.name || '');
+  return (
+    status === 429 ||
+    status === 503 ||
+    status === 504 ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('DEADLINE_EXCEEDED') ||
+    msg.includes('MODEL_TIMEOUT') ||
+    msg.includes('SEARCH_TIMEOUT') ||
+    msg.includes('Abort') ||
+    msg.includes('high demand')
+  );
+}
+
+async function withHardTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function mapGeminiError(err: any): { status: number; code?: string; error: string } {
   const status = Number(err?.status || err?.code) || 500;
   const message = String(err?.message || 'Failed to retrieve information from AI.');
@@ -808,19 +849,28 @@ function mapGeminiError(err: any): { status: number; code?: string; error: strin
     };
   }
 
+  if (status === 503 || message.includes('UNAVAILABLE') || message.includes('high demand')) {
+    return {
+      status: 503,
+      code: 'MODEL_BUSY',
+      error: 'Meta AI servers are experiencing brief high demand. Please tap Ask again in a second.',
+    };
+  }
+
   return {
     status: status >= 400 && status < 600 ? status : 500,
     error: message,
   };
 }
 
-// Meta AI Streaming Information Finder Endpoint (SSE + LRU Cache + Search Grounding Cooldown)
+// Meta AI Streaming Information Finder Endpoint (SSE + LRU Cache + Fast Model Failover)
 app.post('/api/ai/ask-stream', async (req, res) => {
   const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
   const langCode = typeof req.body?.language === 'string' && LANGUAGE_NAMES[req.body.language]
     ? req.body.language
     : 'en';
   const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+  const lowBandwidth = Boolean(req.body?.lowBandwidth);
 
   if (!rawQuery) {
     return res.status(400).json({ error: 'Please enter a question or topic to search.' });
@@ -842,6 +892,7 @@ app.post('/api/ai/ask-stream', async (req, res) => {
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
+  res.write(': ok\n\n');
 
   const sendSse = (payload: Record<string, any>) => {
     if (!res.writableEnded) {
@@ -855,6 +906,12 @@ app.post('/api/ai/ask-stream', async (req, res) => {
       clientClosed = true;
     }
   });
+
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded && !clientClosed) {
+      res.write(': ping\n\n');
+    }
+  }, 1500);
 
   try {
     const cacheKey = makeAiCacheKey(langCode, rawQuery, rawHistory);
@@ -871,8 +928,8 @@ app.post('/api/ai/ask-stream', async (req, res) => {
       return res.end();
     }
 
-    const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory);
-    const useSearchGrounding = Date.now() > searchGroundingCooldownUntil;
+    const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory, lowBandwidth);
+    const preferFastLite = lowBandwidth || Date.now() <= hydrogenCooldownUntil;
 
     let fullAnswer = '';
     const sources: Array<{ title: string; uri: string }> = [];
@@ -884,7 +941,7 @@ app.post('/api/ai/ask-stream', async (req, res) => {
           return chunk.text;
         }
       } catch {
-        // chunk.text getter may throw if no text parts exist
+        // ignore getter error
       }
       const parts = chunk?.candidates?.[0]?.content?.parts;
       if (Array.isArray(parts)) {
@@ -896,32 +953,29 @@ app.post('/api/ai/ask-stream', async (req, res) => {
       return '';
     };
 
-    const runStream = async (withSearch: boolean) => {
+    const runModelStream = async (
+      model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite',
+      withSearch: boolean,
+      firstChunkTimeoutMs: number
+    ) => {
       const abortCtl = new AbortController();
-      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-      if (withSearch) {
-        timeoutHandle = setTimeout(() => {
-          abortCtl.abort(new Error('SEARCH_TIMEOUT'));
-        }, 3500);
-      }
+      const thinkingLevel = model === 'gemini-3.1-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+      let gotFirstChunk = false;
 
-      try {
+      const streamTask = (async () => {
         const stream = await ai.models.generateContentStream({
-          model: 'gemini-4-hydrogen',
+          model,
           contents,
           config: {
             systemInstruction,
             ...(withSearch ? { tools: [{ googleSearch: {} }] } : {}),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel },
             abortSignal: abortCtl.signal,
           },
         });
 
         for await (const chunk of stream) {
-          if (timeoutHandle) {
-            clearTimeout(timeoutHandle);
-            timeoutHandle = undefined;
-          }
+          gotFirstChunk = true;
           if (clientClosed) break;
           const deltaText = extractChunkText(chunk);
           if (deltaText) {
@@ -933,45 +987,85 @@ app.post('/api/ai/ask-stream', async (req, res) => {
             extractGroundingSources(rawChunks, sources, seenUris);
           }
         }
-      } finally {
-        if (timeoutHandle) clearTimeout(timeoutHandle);
+      })();
+
+      if (!gotFirstChunk) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await new Promise<void>((resolve, reject) => {
+          timer = setTimeout(() => {
+            if (!gotFirstChunk) {
+              abortCtl.abort(new Error('MODEL_TIMEOUT'));
+              reject(new Error('MODEL_TIMEOUT'));
+            }
+          }, firstChunkTimeoutMs);
+
+          streamTask.then(
+            () => {
+              if (timer) clearTimeout(timer);
+              resolve();
+            },
+            (err) => {
+              if (timer) clearTimeout(timer);
+              reject(err);
+            }
+          );
+        });
+      } else {
+        await streamTask;
       }
     };
 
-    try {
-      await runStream(useSearchGrounding);
-      if (useSearchGrounding && !fullAnswer.trim() && !clientClosed) {
-        searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
-        await runStream(false);
-      }
-    } catch (streamErr: any) {
-      const errStatus = Number(streamErr?.status || streamErr?.code);
-      const errMsg = String(streamErr?.message || streamErr?.name || '');
-      if (useSearchGrounding && !fullAnswer && (errStatus === 429 || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('Abort') || errMsg.includes('SEARCH_TIMEOUT'))) {
-        searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
-        await runStream(false);
-      } else if (!fullAnswer) {
-        console.warn('Stream failed, falling back to generateContent:', errMsg);
-      } else {
-        throw streamErr;
+    const tryPrimaryHydrogen = !preferFastLite;
+    if (tryPrimaryHydrogen) {
+      const trySearch = Date.now() > searchGroundingCooldownUntil;
+      try {
+        await runModelStream('gemini-4-hydrogen', trySearch, trySearch ? 2200 : 5500);
+      } catch (err: any) {
+        if (!fullAnswer && trySearch && isRetryableModelErr(err)) {
+          searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
+          try {
+            await runModelStream('gemini-4-hydrogen', false, 5000);
+          } catch (hErr: any) {
+            if (!fullAnswer && isRetryableModelErr(hErr)) {
+              hydrogenCooldownUntil = Date.now() + 3 * 60 * 1000;
+            } else {
+              throw hErr;
+            }
+          }
+        } else if (!fullAnswer && isRetryableModelErr(err)) {
+          hydrogenCooldownUntil = Date.now() + 3 * 60 * 1000;
+        } else {
+          throw err;
+        }
       }
     }
 
-    // Fallback to standard generateContent if streaming yielded empty output
+    // Fast resilient fallback to gemini-3.1-flash-lite if hydrogen cooled down, timed out, or 503'd
     if (!fullAnswer.trim() && !clientClosed) {
-      const fallbackResp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-      const fallbackText = fallbackResp.text?.trim() || '';
-      if (fallbackText) {
-        fullAnswer = fallbackText;
-        sendSse({ type: 'chunk', text: fallbackText });
-        extractGroundingSources(fallbackResp.candidates?.[0]?.groundingMetadata?.groundingChunks, sources, seenUris);
+      try {
+        await runModelStream('gemini-3.1-flash-lite', false, 9000);
+      } catch (liteStreamErr: any) {
+        if (!fullAnswer.trim()) {
+          const fallbackResp = await withHardTimeout(
+            ai.models.generateContent({
+              model: 'gemini-3.1-flash-lite',
+              contents,
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+              },
+            }),
+            12000,
+            'MODEL_TIMEOUT'
+          );
+          const fallbackText = fallbackResp.text?.trim() || '';
+          if (fallbackText) {
+            fullAnswer = fallbackText;
+            sendSse({ type: 'chunk', text: fallbackText });
+          } else {
+            throw liteStreamErr;
+          }
+        }
       }
     }
 
@@ -1001,10 +1095,12 @@ app.post('/api/ai/ask-stream', async (req, res) => {
       code: mapped.code,
     });
     return res.end();
+  } finally {
+    clearInterval(heartbeat);
   }
 });
 
-// Meta AI Information Finder Endpoint (Server-Side Gemini API + Cache + Grounding Cooldown)
+// Meta AI Information Finder Endpoint (Compact Low-Data JSON Endpoint + Fast Model Failover)
 app.post('/api/ai/ask', async (req, res) => {
   try {
     const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim() : '';
@@ -1012,6 +1108,7 @@ app.post('/api/ai/ask', async (req, res) => {
       ? req.body.language
       : 'en';
     const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    const lowBandwidth = Boolean(req.body?.lowBandwidth);
 
     if (!rawQuery) {
       return res.status(400).json({ error: 'Please enter a question or topic to search.' });
@@ -1039,36 +1136,62 @@ app.post('/api/ai/ask', async (req, res) => {
       });
     }
 
-    const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory);
-    const useSearchGrounding = Date.now() > searchGroundingCooldownUntil;
+    const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory, lowBandwidth);
+    const preferFastLite = lowBandwidth || Date.now() <= hydrogenCooldownUntil;
 
-    let response;
-    try {
-      response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents,
-        config: {
-          systemInstruction,
-          ...(useSearchGrounding ? { tools: [{ googleSearch: {} }] } : {}),
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-    } catch (searchErr: any) {
-      const errStatus = Number(searchErr?.status || searchErr?.code);
-      const errMsg = String(searchErr?.message || '');
-      if (useSearchGrounding && (errStatus === 429 || errMsg.includes('RESOURCE_EXHAUSTED'))) {
-        searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
-        response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+    const callModel = async (
+      model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite',
+      withSearch: boolean,
+      timeoutMs: number
+    ) => {
+      const abortCtl = new AbortController();
+      const thinkingLevel = model === 'gemini-3.1-flash-lite' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
+      return withHardTimeout(
+        ai.models.generateContent({
+          model,
           contents,
           config: {
             systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            ...(withSearch ? { tools: [{ googleSearch: {} }] } : {}),
+            thinkingConfig: { thinkingLevel },
+            abortSignal: abortCtl.signal,
           },
-        });
-      } else {
-        throw searchErr;
+        }),
+        timeoutMs,
+        withSearch ? 'SEARCH_TIMEOUT' : 'MODEL_TIMEOUT'
+      ).catch((err) => {
+        abortCtl.abort();
+        throw err;
+      });
+    };
+
+    let response;
+    if (!preferFastLite) {
+      const trySearch = Date.now() > searchGroundingCooldownUntil;
+      try {
+        response = await callModel('gemini-4-hydrogen', trySearch, trySearch ? 2500 : 5500);
+      } catch (err: any) {
+        if (trySearch && isRetryableModelErr(err)) {
+          searchGroundingCooldownUntil = Date.now() + 10 * 60 * 1000;
+          try {
+            response = await callModel('gemini-4-hydrogen', false, 5000);
+          } catch (hErr: any) {
+            if (isRetryableModelErr(hErr)) {
+              hydrogenCooldownUntil = Date.now() + 3 * 60 * 1000;
+            } else {
+              throw hErr;
+            }
+          }
+        } else if (isRetryableModelErr(err)) {
+          hydrogenCooldownUntil = Date.now() + 3 * 60 * 1000;
+        } else {
+          throw err;
+        }
       }
+    }
+
+    if (!response) {
+      response = await callModel('gemini-3.1-flash-lite', false, 12000);
     }
 
     const answer = response.text?.trim();

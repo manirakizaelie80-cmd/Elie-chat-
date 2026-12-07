@@ -1,17 +1,40 @@
-import { 
-  collection, 
-  doc, 
-  setDoc, 
-  updateDoc, 
-  onSnapshot, 
-  query, 
-  where, 
-  limit, 
+import {
+  collection,
+  doc,
+  setDoc,
+  updateDoc,
+  onSnapshot,
+  query,
+  where,
+  limit,
   getDocs,
-  writeBatch 
+  writeBatch,
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
 import { InAppNotification } from '../types';
+
+const NOTIFS_CACHE_PREFIX = 'elie_cached_notifs_v1_';
+
+function getCachedNotifications(userId: string): InAppNotification[] {
+  try {
+    const raw = localStorage.getItem(`${NOTIFS_CACHE_PREFIX}${userId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function setCachedNotifications(userId: string, list: InAppNotification[]) {
+  try {
+    localStorage.setItem(`${NOTIFS_CACHE_PREFIX}${userId}`, JSON.stringify(list.slice(0, 20)));
+  } catch {
+    // ignore
+  }
+}
 
 export async function createInAppNotification(params: {
   recipientId: string;
@@ -23,6 +46,7 @@ export async function createInAppNotification(params: {
   senderId?: string;
   senderName?: string;
 }): Promise<void> {
+  if (isQuotaSaverActive()) return;
   const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const notifRef = doc(db, 'notifications', notifId);
 
@@ -40,52 +64,85 @@ export async function createInAppNotification(params: {
     createdAt: Date.now(),
   };
 
-  await setDoc(notifRef, notif);
+  try {
+    await setDoc(notifRef, notif);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `notifications/${notifId}`);
+  }
 }
 
 export function subscribeUserNotifications(
   userId: string,
   callback: (notifications: InAppNotification[]) => void
 ): () => void {
+  if (!userId) {
+    callback([]);
+    return () => {};
+  }
+
+  const cached = getCachedNotifications(userId);
+  if (cached.length > 0) {
+    callback(cached);
+  }
+
+  if (isQuotaSaverActive()) {
+    return () => {};
+  }
+
   const q = query(
     collection(db, 'notifications'),
     where('recipientId', '==', userId),
-    limit(50)
+    limit(20)
   );
 
-  return onSnapshot(q, (snapshot) => {
-    const list: InAppNotification[] = [];
-    snapshot.forEach((d) => {
-      list.push(d.data() as InAppNotification);
-    });
-    list.sort((a, b) => b.createdAt - a.createdAt);
-    callback(list);
-  }, (err) => {
-    console.error('Error fetching notifications:', err);
-  });
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: InAppNotification[] = [];
+      snapshot.forEach((d) => {
+        list.push(d.data() as InAppNotification);
+      });
+      list.sort((a, b) => b.createdAt - a.createdAt);
+      setCachedNotifications(userId, list);
+      callback(list);
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, 'notifications');
+    }
+  );
 }
 
 export async function markNotificationAsRead(notificationId: string): Promise<void> {
+  if (isQuotaSaverActive()) return;
   const ref = doc(db, 'notifications', notificationId);
-  await updateDoc(ref, {
-    read: true,
-  });
+  try {
+    await updateDoc(ref, {
+      read: true,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `notifications/${notificationId}`);
+  }
 }
 
 export async function markAllNotificationsAsRead(userId: string): Promise<void> {
-  const q = query(
-    collection(db, 'notifications'),
-    where('recipientId', '==', userId),
-    where('read', '==', false),
-    limit(50)
-  );
+  if (!userId || isQuotaSaverActive()) return;
+  try {
+    const q = query(
+      collection(db, 'notifications'),
+      where('recipientId', '==', userId),
+      where('read', '==', false),
+      limit(20)
+    );
 
-  const snap = await getDocs(q);
-  if (snap.empty) return;
+    const snap = await getDocs(q);
+    if (snap.empty) return;
 
-  const batch = writeBatch(db);
-  snap.docs.forEach((d) => {
-    batch.update(d.ref, { read: true });
-  });
-  await batch.commit();
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => {
+      batch.update(d.ref, { read: true });
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'notifications/batch-read');
+  }
 }

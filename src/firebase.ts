@@ -68,16 +68,17 @@ export interface QuotaStatus {
   cooldownUntil?: number;
 }
 
-const QUOTA_COOLDOWN_MS = 5 * 60 * 1000; // 5-minute pause before auto-allowing background writes again
-const QUOTA_STORAGE_KEY = 'elie_firestore_quota_pause_until';
-const CONN_CHECKED_SESSION_KEY = 'elie_fb_conn_checked_v1';
+const QUOTA_COOLDOWN_MS = 15 * 60 * 1000; // 15-minute pause before auto-allowing background writes again
+const QUOTA_STORAGE_KEY = 'elie_firestore_quota_pause_until_v2';
+const CONN_CHECKED_STORAGE_KEY = 'elie_fb_conn_checked_at_v2';
+const CONN_CHECK_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 type QuotaListener = (status: QuotaStatus) => void;
 const quotaListeners = new Set<QuotaListener>();
 
 function loadInitialQuotaStatus(): QuotaStatus {
   try {
-    const raw = sessionStorage.getItem(QUOTA_STORAGE_KEY);
+    const raw = localStorage.getItem(QUOTA_STORAGE_KEY);
     if (raw) {
       const until = Number(raw);
       if (Number.isFinite(until) && until > Date.now()) {
@@ -88,7 +89,7 @@ function loadInitialQuotaStatus(): QuotaStatus {
           cooldownUntil: until,
         };
       }
-      sessionStorage.removeItem(QUOTA_STORAGE_KEY);
+      localStorage.removeItem(QUOTA_STORAGE_KEY);
     }
   } catch {
     // ignore storage restriction
@@ -129,7 +130,8 @@ export function isQuotaSaverActive(): boolean {
 
 export function clearQuotaExhausted() {
   try {
-    sessionStorage.removeItem(QUOTA_STORAGE_KEY);
+    localStorage.removeItem(QUOTA_STORAGE_KEY);
+    sessionStorage.removeItem('elie_firestore_quota_pause_until');
   } catch {
     // ignore
   }
@@ -145,7 +147,7 @@ export function reportQuotaExhausted(customMessage?: string) {
   const now = Date.now();
   const cooldownUntil = now + QUOTA_COOLDOWN_MS;
   try {
-    sessionStorage.setItem(QUOTA_STORAGE_KEY, String(cooldownUntil));
+    localStorage.setItem(QUOTA_STORAGE_KEY, String(cooldownUntil));
   } catch {
     // ignore
   }
@@ -204,17 +206,20 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   }
 }
 
-// Test connection on boot (once per session & respects active quota saver / offline state)
-export async function testConnection() {
-  if (isQuotaSaverActive()) return;
+// Test connection on boot (cached 6h & respects active quota saver / offline state)
+export async function testConnection(force = false) {
+  if (!force && isQuotaSaverActive()) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   try {
-    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(CONN_CHECKED_SESSION_KEY)) {
-      return;
+    if (!force && typeof localStorage !== 'undefined') {
+      const checkedAt = Number(localStorage.getItem(CONN_CHECKED_STORAGE_KEY) || 0);
+      if (checkedAt && Date.now() - checkedAt < CONN_CHECK_TTL_MS) {
+        return;
+      }
     }
     await getDocFromServer(doc(db, 'test', 'connection'));
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(CONN_CHECKED_SESSION_KEY, '1');
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CONN_CHECKED_STORAGE_KEY, String(Date.now()));
     }
   } catch (error) {
     if (isQuotaError(error)) {

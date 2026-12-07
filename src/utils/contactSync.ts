@@ -2,6 +2,7 @@ import {
   collection, 
   doc, 
   getDoc, 
+  getDocs,
   setDoc, 
   updateDoc, 
   onSnapshot, 
@@ -12,7 +13,7 @@ import {
   arrayRemove, 
   deleteDoc 
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
 import { User, ContactRequest, PublicUserProfile, UserPrivacySettings, Contact } from '../types';
 import { normalizeUsername } from './auth';
 import { computeUserLiveStatus } from './userSync';
@@ -156,11 +157,16 @@ export function subscribeIncomingContactRequests(
   userId: string,
   onUpdate: (requests: ContactRequest[]) => void
 ): () => void {
+  if (!userId || isQuotaSaverActive()) {
+    onUpdate([]);
+    return () => {};
+  }
+
   const q = query(
     collection(db, 'contact_requests'),
     where('receiverId', '==', userId),
     where('status', '==', 'pending'),
-    limit(50)
+    limit(20)
   );
 
   return onSnapshot(
@@ -173,7 +179,7 @@ export function subscribeIncomingContactRequests(
       onUpdate(list);
     },
     (err) => {
-      console.warn('Error subscribing to incoming contact requests:', err);
+      handleFirestoreError(err, OperationType.LIST, 'contact_requests');
     }
   );
 }
@@ -185,11 +191,16 @@ export function subscribeSentContactRequests(
   userId: string,
   onUpdate: (requests: ContactRequest[]) => void
 ): () => void {
+  if (!userId || isQuotaSaverActive()) {
+    onUpdate([]);
+    return () => {};
+  }
+
   const q = query(
     collection(db, 'contact_requests'),
     where('senderId', '==', userId),
     where('status', '==', 'pending'),
-    limit(50)
+    limit(20)
   );
 
   return onSnapshot(
@@ -202,7 +213,7 @@ export function subscribeSentContactRequests(
       onUpdate(list);
     },
     (err) => {
-      console.warn('Error subscribing to sent contact requests:', err);
+      handleFirestoreError(err, OperationType.LIST, 'contact_requests');
     }
   );
 }
@@ -375,6 +386,39 @@ export async function updatePrivacySettings(
  * Automatically backfills and synchronizes contacts from user.contacts legacy array.
  * Subscribes to each contact user's real-time presence, photo, and profile updates.
  */
+const CACHED_CONTACTS_PREFIX = 'elie_cached_contacts_v1_';
+const CONTACT_REFRESH_TTL_MS = 5 * 60 * 1000; // Refresh batch profiles at most once every 5 minutes
+
+function getCachedContacts(userId: string): { users: User[]; fetchedAt: number } {
+  try {
+    const raw = localStorage.getItem(`${CACHED_CONTACTS_PREFIX}${userId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.users)) {
+        return { users: parsed.users, fetchedAt: Number(parsed.fetchedAt || 0) };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { users: [], fetchedAt: 0 };
+}
+
+function setCachedContacts(userId: string, users: User[], fetchedAt: number) {
+  try {
+    const compact = users.slice(0, 60).map((u) => ({
+      ...u,
+      avatar: u.avatar?.startsWith('data:') && u.avatar.length > 4096 ? '' : u.avatar,
+    }));
+    localStorage.setItem(
+      `${CACHED_CONTACTS_PREFIX}${userId}`,
+      JSON.stringify({ users: compact, fetchedAt })
+    );
+  } catch {
+    // ignore
+  }
+}
+
 export function subscribeUserContactsRealtime(
   currentUserId: string,
   callback: (contacts: User[]) => void
@@ -389,70 +433,90 @@ export function subscribeUserContactsRealtime(
   arg2: string[] | ((contacts: User[]) => void),
   arg3?: (contacts: User[]) => void
 ): () => void {
-  const onUpdate: (contacts: User[]) => void = typeof arg3 === 'function' ? arg3 : (typeof arg2 === 'function' ? arg2 : () => {});
+  const onUpdate: (contacts: User[]) => void =
+    typeof arg3 === 'function' ? arg3 : typeof arg2 === 'function' ? arg2 : () => {};
   const legacyContactIds: string[] = Array.isArray(arg2) ? arg2 : [];
 
   if (!currentUserId) {
-    if (typeof onUpdate === 'function') onUpdate([]);
+    onUpdate([]);
     return () => {};
   }
 
-  const contactUserUnsubs = new Map<string, () => void>();
+  let cancelled = false;
+  const cached = getCachedContacts(currentUserId);
   const contactsMap = new Map<string, User>();
-  const activeContactIds = new Set<string>();
-
-  const emitContacts = () => {
-    if (typeof onUpdate === 'function') {
-      const list = Array.from(contactsMap.values());
-      onUpdate(list);
+  for (const u of cached.users) {
+    if (u?.id && u.id !== currentUserId) {
+      contactsMap.set(u.id, u);
     }
+  }
+  if (contactsMap.size > 0) {
+    onUpdate(Array.from(contactsMap.values()));
+  }
+
+  if (isQuotaSaverActive()) {
+    return () => {
+      cancelled = true;
+    };
+  }
+
+  const emitContacts = (fetchedAt?: number) => {
+    if (cancelled) return;
+    const list = Array.from(contactsMap.values());
+    if (fetchedAt) {
+      setCachedContacts(currentUserId, list, fetchedAt);
+    }
+    onUpdate(list);
   };
 
-  const syncContactUserDoc = (contactId: string) => {
-    if (contactUserUnsubs.has(contactId) || contactId === currentUserId) return;
+  let lastBatchFetchAt = cached.fetchedAt;
+  const batchFetchMissingOrStaleUsers = async (ids: string[], forceIds: string[] = []) => {
+    if (cancelled || ids.length === 0 || isQuotaSaverActive()) return;
+    const now = Date.now();
+    const isFresh = now - lastBatchFetchAt < CONTACT_REFRESH_TTL_MS;
+    const targetIds = isFresh ? forceIds : ids;
+    if (targetIds.length === 0) return;
 
-    const contactRef = doc(db, 'users', contactId);
-    const unsub = onSnapshot(
-      contactRef,
-      (snap) => {
-        if (snap.exists()) {
-          const d = snap.data() as User;
+    lastBatchFetchAt = now;
+    try {
+      for (let i = 0; i < targetIds.length; i += 30) {
+        if (cancelled || isQuotaSaverActive()) break;
+        const chunk = targetIds.slice(i, i + 30);
+        const snap = await getDocs(
+          query(collection(db, 'users'), where('id', 'in', chunk), limit(30))
+        );
+        snap.forEach((docSnap) => {
+          const d = docSnap.data() as User;
+          if (!d?.id || d.id === currentUserId) return;
           const lastActiveTime = typeof d.lastActive === 'number' ? d.lastActive : 0;
           let lastSeenTime = typeof d.lastSeen === 'number' ? d.lastSeen : lastActiveTime;
           if (d.privacySettings?.showLastSeen === 'nobody') {
             lastSeenTime = 0;
           }
-
           const rawUser: User = {
             ...d,
             lastActive: lastActiveTime,
             lastSeen: lastSeenTime,
           };
-          const live = computeUserLiveStatus(rawUser, Date.now());
-
-          contactsMap.set(contactId, {
+          const live = computeUserLiveStatus(rawUser, now);
+          contactsMap.set(d.id, {
             ...rawUser,
             status: live.status,
           });
-        } else {
-          contactsMap.delete(contactId);
-        }
-        emitContacts();
-      },
-      (err) => {
-        console.warn(`Error subscribing to contact profile ${contactId}:`, err);
+        });
       }
-    );
-
-    contactUserUnsubs.set(contactId, unsub);
+      emitContacts(now);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'users');
+    }
   };
 
-  // 1. Permanent Firestore /contacts collection subscription
+  // Single Firestore /contacts collection subscription (zero per-contact onSnapshot listeners)
   const contactsQuery = query(
     collection(db, 'contacts'),
     where('userId', '==', currentUserId),
     where('status', '==', 'active'),
-    limit(100)
+    limit(40)
   );
 
   let backfillExecuted = false;
@@ -461,33 +525,50 @@ export function subscribeUserContactsRealtime(
     contactsQuery,
     (snapshot) => {
       const currentIds = new Set<string>();
+      const missingProfiles: string[] = [];
+
       snapshot.forEach((snap) => {
         const c = snap.data() as Contact;
         if (c.contactId && c.contactId !== currentUserId) {
           currentIds.add(c.contactId);
-          activeContactIds.add(c.contactId);
           verifiedBackfillIds.add(`${currentUserId}_${c.contactId}`);
-          syncContactUserDoc(c.contactId);
+          if (!contactsMap.has(c.contactId)) {
+            missingProfiles.push(c.contactId);
+            // Immediate placeholder from contact doc so UI renders instantly even before batch getDocs
+            contactsMap.set(c.contactId, {
+              id: c.contactId,
+              name: c.contactName || c.contactUsername || 'Contact',
+              username: c.contactUsername || '',
+              avatar: c.contactAvatar || '',
+              status: 'offline',
+              lastActive: 0,
+            });
+          }
         }
       });
 
-      // Remove any contacts that were deleted
-      for (const [id, unsub] of contactUserUnsubs.entries()) {
-        if (!currentIds.has(id) && !legacyContactIds.includes(id)) {
-          unsub();
-          contactUserUnsubs.delete(id);
-          contactsMap.delete(id);
+      // Include legacy IDs for display
+      for (const legacyId of legacyContactIds) {
+        if (legacyId && legacyId !== currentUserId) {
+          currentIds.add(legacyId);
+          if (!contactsMap.has(legacyId)) {
+            missingProfiles.push(legacyId);
+          }
         }
       }
 
-      // Only run one-time legacy backfill for IDs NOT already present in the /contacts snapshot
-      if (!backfillExecuted && legacyContactIds.length > 0) {
+      // Prune removed contacts
+      for (const existingId of Array.from(contactsMap.keys())) {
+        if (!currentIds.has(existingId)) {
+          contactsMap.delete(existingId);
+        }
+      }
+
+      // One-time legacy backfill for IDs not yet in /contacts
+      if (!backfillExecuted && legacyContactIds.length > 0 && !isQuotaSaverActive()) {
         backfillExecuted = true;
         legacyContactIds.forEach((contactId) => {
           if (!contactId || contactId === currentUserId) return;
-          syncContactUserDoc(contactId);
-
-          if (currentIds.has(contactId)) return;
           const permanentId = `${currentUserId}_${contactId}`;
           if (!verifiedBackfillIds.has(permanentId)) {
             verifiedBackfillIds.add(permanentId);
@@ -515,6 +596,7 @@ export function subscribeUserContactsRealtime(
       }
 
       emitContacts();
+      batchFetchMissingOrStaleUsers(Array.from(currentIds), missingProfiles).catch(() => {});
     },
     (err) => {
       handleFirestoreError(err, OperationType.LIST, 'contacts');
@@ -522,11 +604,7 @@ export function subscribeUserContactsRealtime(
   );
 
   return () => {
+    cancelled = true;
     unsubContactsColl();
-    for (const unsub of contactUserUnsubs.values()) {
-      unsub();
-    }
-    contactUserUnsubs.clear();
-    contactsMap.clear();
   };
 }

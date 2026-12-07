@@ -143,6 +143,7 @@ function sanitizeAvatarForMessageDoc(avatar?: string): string | undefined {
 }
 
 export async function saveMessageRealtime(message: Message): Promise<void> {
+  if (isQuotaSaverActive()) return;
   const path = `messages/${message.id}`;
   try {
     const data: Record<string, any> = {
@@ -192,6 +193,14 @@ export function subscribeConversationMessages(
   onMessagesUpdate: (messages: Message[]) => void,
   messageLimit: number = 20
 ): () => void {
+  const cached = getCachedConversationMessages(conversationId);
+  if (cached.length > 0) {
+    onMessagesUpdate(cached);
+  }
+  if (isQuotaSaverActive()) {
+    return () => {};
+  }
+
   const path = 'messages';
   try {
     const q = query(
@@ -252,8 +261,16 @@ export function subscribeConversationMessages(
 
 export function subscribeAllMessagesRealtime(
   onMessagesUpdate: (messages: Message[]) => void,
-  messageLimit: number = 15
+  messageLimit: number = 10
 ): () => void {
+  const cached = getCachedRecentMessages();
+  if (cached.length > 0) {
+    onMessagesUpdate(cached);
+  }
+  if (isQuotaSaverActive()) {
+    return () => {};
+  }
+
   const path = 'messages';
   try {
     const q = query(
@@ -428,6 +445,7 @@ export async function updateMessageMediaRealtime(
     status?: 'sending' | 'sent' | 'delivered' | 'read';
   }
 ): Promise<void> {
+  if (isQuotaSaverActive()) return;
   const path = `messages/${messageId}`;
   try {
     const clean: Record<string, any> = {};
@@ -452,6 +470,7 @@ export async function updateMessageMediaRealtime(
 }
 
 export async function deleteMessageRealtime(messageId: string): Promise<void> {
+  if (isQuotaSaverActive()) return;
   const path = `messages/${messageId}`;
   try {
     await deleteDoc(doc(db, 'messages', messageId));

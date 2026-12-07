@@ -11,7 +11,7 @@ import {
   arrayUnion, 
   arrayRemove 
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, isQuotaSaverActive, handleFirestoreError, OperationType } from '../firebase';
 import { GroupInvitation, JoinRequest, Room, User } from '../types';
 import { createInAppNotification } from './notificationSync';
 
@@ -121,11 +121,16 @@ export function subscribeUserInvitations(
   userId: string,
   callback: (invitations: GroupInvitation[]) => void
 ): () => void {
+  if (!userId || isQuotaSaverActive()) {
+    callback([]);
+    return () => {};
+  }
+
   const q = query(
     collection(db, 'group_invitations'),
     where('inviteeId', '==', userId),
     where('status', '==', 'pending'),
-    limit(50)
+    limit(20)
   );
 
   return onSnapshot(q, (snapshot) => {
@@ -136,7 +141,7 @@ export function subscribeUserInvitations(
     list.sort((a, b) => b.createdAt - a.createdAt);
     callback(list);
   }, (err) => {
-    console.error('Error fetching invitations:', err);
+    handleFirestoreError(err, OperationType.LIST, 'group_invitations');
   });
 }
 
@@ -147,11 +152,16 @@ export function subscribeGroupPendingInvitations(
   groupId: string,
   callback: (invitations: GroupInvitation[]) => void
 ): () => void {
+  if (!groupId || isQuotaSaverActive()) {
+    callback([]);
+    return () => {};
+  }
+
   const q = query(
     collection(db, 'group_invitations'),
     where('groupId', '==', groupId),
     where('status', '==', 'pending'),
-    limit(50)
+    limit(20)
   );
 
   return onSnapshot(q, (snapshot) => {
@@ -162,7 +172,7 @@ export function subscribeGroupPendingInvitations(
     list.sort((a, b) => b.createdAt - a.createdAt);
     callback(list);
   }, (err) => {
-    console.error('Error fetching group invitations:', err);
+    handleFirestoreError(err, OperationType.LIST, 'group_invitations');
   });
 }
 
@@ -321,11 +331,16 @@ export function subscribeGroupJoinRequests(
   groupId: string,
   callback: (requests: JoinRequest[]) => void
 ): () => void {
+  if (!groupId || isQuotaSaverActive()) {
+    callback([]);
+    return () => {};
+  }
+
   const q = query(
     collection(db, 'join_requests'),
     where('groupId', '==', groupId),
     where('status', '==', 'pending'),
-    limit(50)
+    limit(20)
   );
 
   return onSnapshot(q, (snapshot) => {
@@ -336,7 +351,7 @@ export function subscribeGroupJoinRequests(
     list.sort((a, b) => b.createdAt - a.createdAt);
     callback(list);
   }, (err) => {
-    console.error('Error fetching join requests:', err);
+    handleFirestoreError(err, OperationType.LIST, 'join_requests');
   });
 }
 
@@ -347,10 +362,15 @@ export function subscribeUserJoinRequests(
   userId: string,
   callback: (requests: JoinRequest[]) => void
 ): () => void {
+  if (!userId || isQuotaSaverActive()) {
+    callback([]);
+    return () => {};
+  }
+
   const q = query(
     collection(db, 'join_requests'),
     where('requesterId', '==', userId),
-    limit(50)
+    limit(20)
   );
 
   return onSnapshot(q, (snapshot) => {
@@ -360,7 +380,7 @@ export function subscribeUserJoinRequests(
     });
     callback(list);
   }, (err) => {
-    console.error('Error fetching user requests:', err);
+    handleFirestoreError(err, OperationType.LIST, 'join_requests');
   });
 }
 

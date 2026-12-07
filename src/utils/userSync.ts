@@ -4,13 +4,63 @@ import { User } from '../types';
 
 const lastProfileSignatureByUser = new Map<string, string>();
 const lastPresenceWriteAtByUser = new Map<string, number>();
-const HEARTBEAT_MIN_GAP_MS = 160_000;
+const HEARTBEAT_MIN_GAP_MS = 600_000; // 10 minutes between Firestore heartbeats (PeerMesh keeps live status instant)
+
+function getStoredSig(userId: string): string | undefined {
+  const mem = lastProfileSignatureByUser.get(userId);
+  if (mem !== undefined) return mem;
+  try {
+    const raw = localStorage.getItem(`elie_user_sig_v1_${userId}`);
+    if (raw) {
+      lastProfileSignatureByUser.set(userId, raw);
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+function getStoredWriteAt(userId: string): number {
+  const mem = lastPresenceWriteAtByUser.get(userId);
+  if (mem !== undefined) return mem;
+  try {
+    const raw = Number(localStorage.getItem(`elie_user_write_ts_v1_${userId}`) || 0);
+    if (Number.isFinite(raw) && raw > 0) {
+      lastPresenceWriteAtByUser.set(userId, raw);
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
+}
+
+function recordUserWrite(userId: string, sig: string, now: number) {
+  lastProfileSignatureByUser.set(userId, sig);
+  lastPresenceWriteAtByUser.set(userId, now);
+  try {
+    localStorage.setItem(`elie_user_sig_v1_${userId}`, sig);
+    localStorage.setItem(`elie_user_write_ts_v1_${userId}`, String(now));
+  } catch {
+    // ignore
+  }
+}
+
+function sanitizeAvatarForUserDoc(avatar?: string): string | undefined {
+  if (!avatar) return undefined;
+  // Never store giant base64 avatar copies in users/{id}; Storage CDN URLs stay small
+  if (avatar.startsWith('data:') && avatar.length > 8192) {
+    return undefined;
+  }
+  return avatar;
+}
 
 function computeProfileSignature(user: User, peerId?: string): string {
   return JSON.stringify({
     name: user.name || '',
     username: user.username || '',
-    avatar: user.avatar || '',
+    avatar: sanitizeAvatarForUserDoc(user.avatar) || '',
     email: user.email || '',
     status: user.status || 'online',
     customStatus: user.customStatus || '',
@@ -36,25 +86,41 @@ export async function saveUserRealtime(
   const path = `users/${user.id}`;
   const isOffline = user.status === 'offline';
   const profileSig = computeProfileSignature(user, peerId);
-  const prevSig = lastProfileSignatureByUser.get(user.id);
-  const prevWriteAt = lastPresenceWriteAtByUser.get(user.id) || 0;
+  const prevSig = getStoredSig(user.id);
+  const prevWriteAt = getStoredWriteAt(user.id);
 
-  // Throttle repetitive no-op writes when profile fields & status haven't changed
-  if (!options?.forceFullProfile && prevSig === profileSig && !isOffline) {
-    if (now - prevWriteAt < (options?.isHeartbeat ? HEARTBEAT_MIN_GAP_MS : 45_000)) {
+  // Skip Firestore offline write when closing tab if a recent presence write exists (PeerMesh updates immediately)
+  if (isOffline && !options?.forceFullProfile) {
+    if (now - prevWriteAt < HEARTBEAT_MIN_GAP_MS) {
+      return;
+    }
+    try {
+      recordUserWrite(user.id, profileSig, now);
+      await updateDoc(doc(db, 'users', user.id), {
+        status: 'offline',
+        lastSeen: now,
+      });
+    } catch {
+      // ignore unload failure
+    }
+    return;
+  }
+
+  // Throttle repetitive no-op writes across reloads and background intervals when profile fields haven't changed
+  if (!options?.forceFullProfile && prevSig === profileSig) {
+    if (now - prevWriteAt < HEARTBEAT_MIN_GAP_MS) {
       return;
     }
 
-    // Minimal heartbeat write (2 fields only) avoids rewriting big avatars/arrays & pushes minimal update units
+    // Minimal heartbeat write (2 fields only) avoids rewriting arrays & reduces update unit payload
     try {
-      lastPresenceWriteAtByUser.set(user.id, now);
+      recordUserWrite(user.id, profileSig, now);
       await updateDoc(doc(db, 'users', user.id), {
         status: user.status || 'online',
         lastActive: now,
       });
       return;
     } catch (err: any) {
-      // Fall through to full upsert only if the user document does not exist yet
       if (err?.code !== 'not-found') {
         handleFirestoreError(err, OperationType.WRITE, path);
         return;
@@ -76,7 +142,8 @@ export async function saveUserRealtime(
       data.lastSeen = user.lastSeen;
     }
 
-    if (user.avatar) data.avatar = user.avatar;
+    const compactAvatar = sanitizeAvatarForUserDoc(user.avatar);
+    if (compactAvatar) data.avatar = compactAvatar;
     if (user.email) data.email = user.email;
     if (user.username) data.username = user.username;
     if (user.customStatus !== undefined) data.customStatus = user.customStatus;
@@ -97,8 +164,7 @@ export async function saveUserRealtime(
       };
     }
 
-    lastProfileSignatureByUser.set(user.id, profileSig);
-    lastPresenceWriteAtByUser.set(user.id, now);
+    recordUserWrite(user.id, profileSig, now);
 
     await setDoc(doc(db, 'users', user.id), data, { merge: true });
   } catch (error) {
@@ -108,7 +174,7 @@ export async function saveUserRealtime(
 
 /**
  * Computes a user's live presence status automatically based on their lastActive timestamp.
- * Relaxed 180s heartbeat window minimizes Firestore write units while PeerMesh handles instant updates.
+ * Relaxed 10-minute Firestore heartbeat window keeps write units near zero while PeerMesh handles live status.
  */
 export function computeUserLiveStatus(
   user: User,
@@ -138,19 +204,19 @@ export function computeUserLiveStatus(
 
   const diffMs = now - lastActive;
 
-  // Active within 260 seconds (~4.3 minutes, covering relaxed 180s heartbeat + network jitter)
-  if (diffMs < 260_000) {
+  // Active within 13 minutes (covering 10-min heartbeat + jitter)
+  if (diffMs < 780_000) {
     if (user.status === 'busy') return { status: 'busy', isOnline: true };
     if (user.status === 'away') return { status: 'away', isOnline: true };
     return { status: 'online', isOnline: true };
   }
 
-  // Idle / backgrounded: between 260s and 420s
-  if (diffMs < 420_000) {
+  // Idle / backgrounded: between 13m and 20m
+  if (diffMs < 1_200_000) {
     return { status: 'away', isOnline: true };
   }
 
-  // Inactive / disconnected: past 420 seconds
+  // Inactive / disconnected: past 20 minutes
   return { status: 'offline', isOnline: false };
 }
 

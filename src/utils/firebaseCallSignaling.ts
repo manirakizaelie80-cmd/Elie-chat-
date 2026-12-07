@@ -10,7 +10,7 @@ import {
   where,
   limit 
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
 import { CallSession, User } from '../types';
 
 export const ICE_SERVERS: RTCIceServer[] = [
@@ -264,6 +264,9 @@ export function subscribeIncomingCalls(
   onIncomingCall: (call: CallSession) => void,
   onCallCancelled?: (callId: string) => void
 ): () => void {
+  if (!currentUserId || isQuotaSaverActive()) {
+    return () => {};
+  }
   const path = 'calls';
   try {
     const q = query(
@@ -379,7 +382,7 @@ export async function startOutgoingCall(params: {
   pc.onicecandidate = async (event) => {
     if (event.candidate && event.candidate.candidate) {
       const candKey = `${event.candidate.sdpMid || ''}:${event.candidate.candidate}`;
-      if (seenLocalCandidates.has(candKey) || sentCandidateCount >= 18) return;
+      if (seenLocalCandidates.has(candKey) || sentCandidateCount >= 10) return;
       seenLocalCandidates.add(candKey);
       sentCandidateCount++;
       try {
@@ -610,7 +613,7 @@ export async function answerIncomingCall(params: {
   pc.onicecandidate = async (event) => {
     if (event.candidate && event.candidate.candidate) {
       const candKey = `${event.candidate.sdpMid || ''}:${event.candidate.candidate}`;
-      if (seenLocalCandidates.has(candKey) || sentCandidateCount >= 18) return;
+      if (seenLocalCandidates.has(candKey) || sentCandidateCount >= 10) return;
       seenLocalCandidates.add(candKey);
       sentCandidateCount++;
       try {

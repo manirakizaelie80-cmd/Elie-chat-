@@ -285,6 +285,7 @@ export default function App() {
   const [messagePageSize, setMessagePageSize] = useState<number>(20);
   const [isLoadingEarlierMessages, setIsLoadingEarlierMessages] = useState<boolean>(false);
   const [quotaStatus, setQuotaStatus] = useState<QuotaStatus>({ isQuotaExhausted: false, message: '' });
+  const [quotaSyncVersion, setQuotaSyncVersion] = useState<number>(0);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermission()
   );
@@ -650,7 +651,7 @@ export default function App() {
     };
   }, []);
 
-  // Real-Time Firestore Presence: Lightweight 2-field heartbeat throttled to 180s with Idle, Hidden & Quota Sleep
+  // Real-Time Firestore Presence: Lightweight heartbeat throttled to 10m with Idle, Hidden & Quota Sleep
   useEffect(() => {
     saveUserRealtime(currentUserRef.current, selfPeerId).catch(console.error);
     lastPresenceSavedRef.current = Date.now();
@@ -658,13 +659,13 @@ export default function App() {
     const interval = setInterval(() => {
       if (document.hidden || isQuotaSaverActive()) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      // Pause Firestore heartbeats if user is idle (> 3 minutes); PeerMesh keeps local peers instant
-      if (Date.now() - lastUserInteractionRef.current > 180000) return;
-      if (Date.now() - lastPresenceSavedRef.current < 160000) return;
+      // Pause Firestore heartbeats if user is idle (> 10 minutes); PeerMesh keeps local peers instant
+      if (Date.now() - lastUserInteractionRef.current > 600000) return;
+      if (Date.now() - lastPresenceSavedRef.current < 580000) return;
 
       lastPresenceSavedRef.current = Date.now();
       saveUserRealtime(currentUserRef.current, selfPeerId, { isHeartbeat: true }).catch(console.error);
-    }, 180000);
+    }, 600000);
 
     const handleBeforeUnload = () => {
       if (!isQuotaSaverActive() && (typeof navigator === 'undefined' || navigator.onLine)) {
@@ -677,7 +678,7 @@ export default function App() {
       clearInterval(interval);
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [currentUser.id, selfPeerId]);
+  }, [currentUser.id, selfPeerId, quotaSyncVersion]);
 
   const sortedContactsKey = useMemo(
     () => [...(currentUser.contacts || [])].sort().join(','),
@@ -703,7 +704,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [currentUser.id, sortedContactsKey]);
+  }, [currentUser.id, sortedContactsKey, quotaSyncVersion]);
 
   // Enable mobile device notifications handler
   const handleEnableDeviceAlerts = useCallback(async () => {
@@ -844,8 +845,9 @@ export default function App() {
 
     const handleOnline = () => {
       setIsConnected(true);
-      enableNetwork(db).catch(() => {});
-      saveUserRealtime(currentUserRef.current, selfPeerId).catch(() => {});
+      if (!isQuotaSaverActive()) {
+        enableNetwork(db).catch(() => {});
+      }
 
       if (wasOfflineRef.current) {
         wasOfflineRef.current = false;
@@ -865,7 +867,9 @@ export default function App() {
 
       if (navigator.onLine) {
         setIsConnected(true);
-        enableNetwork(db).catch(() => {});
+        if (!isQuotaSaverActive()) {
+          enableNetwork(db).catch(() => {});
+        }
         const wasBackgroundedLong =
           lastHiddenAtRef.current > 0 && Date.now() - lastHiddenAtRef.current > 15000;
         lastHiddenAtRef.current = 0;
@@ -890,7 +894,7 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [evaluateMissedItemsAfterReconnect, selfPeerId]);
+  }, [evaluateMissedItemsAfterReconnect]);
 
   // Real-Time Contact Requests Subscription (Incoming requests + live device alert)
   const seenContactReqIdsRef = useRef<Set<string>>(new Set());
@@ -925,7 +929,7 @@ export default function App() {
     return () => {
       unsub();
     };
-  }, [currentUser.id]);
+  }, [currentUser.id, quotaSyncVersion]);
 
   // Real-Time Firestore Subscription: Channels & Groups
   useEffect(() => {
@@ -964,7 +968,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, []);
+  }, [quotaSyncVersion]);
 
   // Real-Time Firestore Subscriptions: Group Invitations, Join Requests & In-App Notifications
   useEffect(() => {
@@ -985,7 +989,7 @@ export default function App() {
       unsubUserRequests();
       unsubNotifs();
     };
-  }, [currentUser.id]);
+  }, [currentUser.id, quotaSyncVersion]);
 
   // Reset message pagination when switching rooms or peers
   useEffect(() => {
@@ -1008,23 +1012,25 @@ export default function App() {
     }, 400);
   }, []);
 
+  const canAccessActiveConversation = useMemo(() => {
+    if (activeDirectUserId !== null) return true;
+    if (!activeRoomId || activeRoomId === META_AI_ROOM_ID) return false;
+    const room = rooms.find((r) => r.id === activeRoomId);
+    if (!room?.isPrivate) return true;
+    const isInvited = pendingInvitations.some((inv) => inv.groupId === activeRoomId);
+    return isGroupMember(room, currentUser.id) || isInvited;
+  }, [activeDirectUserId, activeRoomId, rooms, pendingInvitations, currentUser.id]);
+
   // Real-Time Firestore Subscription: Messages for currently open conversation
   useEffect(() => {
     const isGroup = activeDirectUserId === null;
     const targetId = isGroup ? activeRoomId : activeDirectUserId;
-    if (!targetId || targetId === META_AI_ROOM_ID) {
+    if (!targetId || targetId === META_AI_ROOM_ID || !canAccessActiveConversation) {
       setMessages([]);
       return;
     }
 
-    // Check if group is private and user is unauthorized (allow members and invited users full access to chat history)
     if (isGroup) {
-      const room = roomsRef.current.find((r) => r.id === targetId);
-      const isInvited = pendingInvitationsRef.current.some((inv) => inv.groupId === targetId);
-      if (room?.isPrivate && !isGroupMember(room, currentUser.id) && !isInvited) {
-        setMessages([]);
-        return;
-      }
       // Track group room read timestamp locally (zero Firestore writes)
       markGroupRoomReadLocally(targetId);
       setUnreadCounts((prev) => {
@@ -1073,7 +1079,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [activeRoomId, activeDirectUserId, currentUser.id, currentUser.readReceiptsEnabled, rooms.length, pendingInvitations.length, messagePageSize]);
+  }, [activeRoomId, activeDirectUserId, currentUser.id, currentUser.readReceiptsEnabled, canAccessActiveConversation, messagePageSize, quotaSyncVersion]);
 
   // Real-Time Firestore Subscription: Track recent messages, DM & local group unread counts, and new-message alerts
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
@@ -1171,7 +1177,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [currentUser.id]);
+  }, [currentUser.id, quotaSyncVersion]);
 
   // Derive Recent Chatted Contacts (active conversations with known contacts)
   const recentChattedContacts = useMemo(() => {
@@ -1246,7 +1252,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [currentUser.id]);
+  }, [currentUser.id, quotaSyncVersion]);
 
   // Handle Starting a Call (Real WebRTC with HD Audio & Video + Firestore Signaling)
   const handleStartCall = async (type: 'audio' | 'video', targetUser?: User, room?: Room) => {
@@ -2220,12 +2226,21 @@ export default function App() {
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            <a
+              href="https://console.firebase.google.com/project/academic-technique-v6tvw/firestore/databases/ai-studio-eliechat-1c9606e2-c4ee-4dae-8600-237ae51d164a/data?openUpgradeDialog=true"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-amber-950 hover:text-black px-2.5 py-0.5 rounded text-[11px] font-semibold bg-amber-300 hover:bg-amber-200 transition-colors"
+            >
+              Upgrade Plan
+            </a>
             <button
               type="button"
               onClick={() => {
                 clearQuotaExhausted();
                 enableNetwork(db).catch(() => {});
-                testConnection().catch(() => {});
+                testConnection(true).catch(() => {});
+                setQuotaSyncVersion((v) => v + 1);
               }}
               className="text-amber-100 hover:text-white px-2.5 py-0.5 rounded text-[11px] font-semibold bg-amber-700/70 hover:bg-amber-600 transition-colors"
             >

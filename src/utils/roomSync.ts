@@ -1,8 +1,32 @@
 import { collection, doc, setDoc, deleteDoc, onSnapshot, query, limit } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
 import { Room } from '../types';
 
+const ROOMS_CACHE_KEY = 'elie_cached_rooms_v1';
+
+function getCachedRooms(): Room[] {
+  try {
+    const raw = localStorage.getItem(ROOMS_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function setCachedRooms(rooms: Room[]) {
+  try {
+    localStorage.setItem(ROOMS_CACHE_KEY, JSON.stringify(rooms.slice(0, 30)));
+  } catch {
+    // ignore
+  }
+}
+
 export async function saveRoomRealtime(room: Room): Promise<void> {
+  if (isQuotaSaverActive()) return;
   const path = `rooms/${room.id}`;
   try {
     const data: Record<string, any> = {
@@ -33,6 +57,7 @@ export async function saveRoomRealtime(room: Room): Promise<void> {
 }
 
 export async function deleteRoomRealtime(roomId: string): Promise<void> {
+  if (isQuotaSaverActive()) return;
   const path = `rooms/${roomId}`;
   try {
     await deleteDoc(doc(db, 'rooms', roomId));
@@ -44,9 +69,17 @@ export async function deleteRoomRealtime(roomId: string): Promise<void> {
 export function subscribeRoomsRealtime(
   onRoomsUpdate: (rooms: Room[]) => void
 ): () => void {
+  const cached = getCachedRooms();
+  if (cached.length > 0) {
+    onRoomsUpdate(cached);
+  }
+  if (isQuotaSaverActive()) {
+    return () => {};
+  }
+
   const path = 'rooms';
   try {
-    const roomsQuery = query(collection(db, path), limit(60));
+    const roomsQuery = query(collection(db, path), limit(25));
     const unsubscribe = onSnapshot(
       roomsQuery,
       (snapshot) => {
@@ -73,6 +106,7 @@ export function subscribeRoomsRealtime(
             });
           }
         });
+        setCachedRooms(roomsList);
         onRoomsUpdate(roomsList);
       },
       (error) => {

@@ -18,6 +18,7 @@ import {
   collection,
   query,
   where,
+  limit,
   getDocs
 } from 'firebase/firestore';
 import { auth, db } from '../firebase';
@@ -342,8 +343,8 @@ export async function loginWithEmailOrUsername(
     } else if (authError.code === 'auth/too-many-requests') {
       throw new Error('Too many failed attempts. Please reset your password or try again later.');
     } else if (authError.code === 'auth/operation-not-allowed') {
-      // Check fallback user store by email
-      const q = query(collection(db, 'users'), where('email', '==', emailToUse.toLowerCase()));
+      // Check fallback user store by email (bounded to 1 document)
+      const q = query(collection(db, 'users'), where('email', '==', emailToUse.toLowerCase()), limit(1));
       const snap = await getDocs(q);
       if (!snap.empty) {
         const uDoc = snap.docs[0].data();

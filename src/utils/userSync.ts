@@ -1,20 +1,77 @@
-import { collection, doc, setDoc, onSnapshot } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { collection, doc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
+import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
 import { User } from '../types';
 
-export async function saveUserRealtime(user: User, peerId?: string): Promise<void> {
+const lastProfileSignatureByUser = new Map<string, string>();
+const lastPresenceWriteAtByUser = new Map<string, number>();
+const HEARTBEAT_MIN_GAP_MS = 160_000;
+
+function computeProfileSignature(user: User, peerId?: string): string {
+  return JSON.stringify({
+    name: user.name || '',
+    username: user.username || '',
+    avatar: user.avatar || '',
+    email: user.email || '',
+    status: user.status || 'online',
+    customStatus: user.customStatus || '',
+    peerId: peerId || user.peerId || '',
+    contacts: user.contacts || [],
+    blockedUserIds: user.blockedUserIds || [],
+    privacySettings: user.privacySettings || null,
+    readReceiptsEnabled: user.readReceiptsEnabled,
+    location: user.location || null,
+  });
+}
+
+export async function saveUserRealtime(
+  user: User,
+  peerId?: string,
+  options?: { forceFullProfile?: boolean; isHeartbeat?: boolean }
+): Promise<void> {
+  if (!user || !user.id) return;
+  if (isQuotaSaverActive()) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const now = Date.now();
   const path = `users/${user.id}`;
+  const isOffline = user.status === 'offline';
+  const profileSig = computeProfileSignature(user, peerId);
+  const prevSig = lastProfileSignatureByUser.get(user.id);
+  const prevWriteAt = lastPresenceWriteAtByUser.get(user.id) || 0;
+
+  // Throttle repetitive no-op writes when profile fields & status haven't changed
+  if (!options?.forceFullProfile && prevSig === profileSig && !isOffline) {
+    if (now - prevWriteAt < (options?.isHeartbeat ? HEARTBEAT_MIN_GAP_MS : 45_000)) {
+      return;
+    }
+
+    // Minimal heartbeat write (2 fields only) avoids rewriting big avatars/arrays & pushes minimal update units
+    try {
+      lastPresenceWriteAtByUser.set(user.id, now);
+      await updateDoc(doc(db, 'users', user.id), {
+        status: user.status || 'online',
+        lastActive: now,
+      });
+      return;
+    } catch (err: any) {
+      // Fall through to full upsert only if the user document does not exist yet
+      if (err?.code !== 'not-found') {
+        handleFirestoreError(err, OperationType.WRITE, path);
+        return;
+      }
+    }
+  }
+
   try {
-    const isOffline = user.status === 'offline';
     const data: Record<string, any> = {
       id: user.id,
       name: user.name,
       status: user.status || 'online',
-      lastActive: Date.now(),
+      lastActive: now,
     };
 
     if (isOffline) {
-      data.lastSeen = Date.now();
+      data.lastSeen = now;
     } else if (user.lastSeen) {
       data.lastSeen = user.lastSeen;
     }
@@ -40,6 +97,9 @@ export async function saveUserRealtime(user: User, peerId?: string): Promise<voi
       };
     }
 
+    lastProfileSignatureByUser.set(user.id, profileSig);
+    lastPresenceWriteAtByUser.set(user.id, now);
+
     await setDoc(doc(db, 'users', user.id), data, { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -48,56 +108,53 @@ export async function saveUserRealtime(user: User, peerId?: string): Promise<voi
 
 /**
  * Computes a user's live presence status automatically based on their lastActive timestamp.
- * - < 35s ago: 'online' (active presence)
- * - 35s - 90s ago: 'away' (idle or tab backgrounded)
- * - >= 90s ago: 'offline' (timed out or disconnected)
- * Respects 'in-call' state and user privacy preferences.
+ * Relaxed 180s heartbeat window minimizes Firestore write units while PeerMesh handles instant updates.
  */
 export function computeUserLiveStatus(
   user: User,
   now: number = Date.now()
 ): { status: User['status']; isOnline: boolean } {
-  // Check privacy settings
   if (user.privacySettings?.showOnlineStatus === 'nobody') {
     return { status: 'offline', isOnline: false };
   }
 
-  // If currently in a WebRTC call, preserve in-call presence
   if (user.status === 'in-call') {
     return { status: 'in-call', isOnline: true };
   }
 
-  // Explicit user manual status
   if (user.status === 'offline') {
     return { status: 'offline', isOnline: false };
   }
 
-  const lastActive = typeof user.lastActive === 'number' ? user.lastActive : (typeof user.lastSeen === 'number' ? user.lastSeen : 0);
+  const lastActive =
+    typeof user.lastActive === 'number'
+      ? user.lastActive
+      : typeof user.lastSeen === 'number'
+      ? user.lastSeen
+      : 0;
   if (!lastActive) {
     return { status: 'offline', isOnline: false };
   }
 
   const diffMs = now - lastActive;
 
-  // Active within 100 seconds (relaxed 65s heartbeat saves substantial daily write quota)
-  if (diffMs < 100000) {
+  // Active within 260 seconds (~4.3 minutes, covering relaxed 180s heartbeat + network jitter)
+  if (diffMs < 260_000) {
     if (user.status === 'busy') return { status: 'busy', isOnline: true };
     if (user.status === 'away') return { status: 'away', isOnline: true };
     return { status: 'online', isOnline: true };
   }
 
-  // Idle / backgrounded: between 100s and 220s
-  if (diffMs < 220000) {
+  // Idle / backgrounded: between 260s and 420s
+  if (diffMs < 420_000) {
     return { status: 'away', isOnline: true };
   }
 
-  // Inactive / disconnected: past 220 seconds
+  // Inactive / disconnected: past 420 seconds
   return { status: 'offline', isOnline: false };
 }
 
-export function subscribeUsersRealtime(
-  onUsersUpdate: (users: User[]) => void
-): () => void {
+export function subscribeUsersRealtime(onUsersUpdate: (users: User[]) => void): () => void {
   const path = 'users';
   try {
     const usersCol = collection(db, path);
@@ -126,7 +183,12 @@ export function subscribeUsersRealtime(
               readReceiptsEnabled: d.readReceiptsEnabled,
               createdAt: d.createdAt,
               lastActive: typeof d.lastActive === 'number' ? d.lastActive : 0,
-              lastSeen: typeof d.lastSeen === 'number' ? d.lastSeen : (typeof d.lastActive === 'number' ? d.lastActive : 0),
+              lastSeen:
+                typeof d.lastSeen === 'number'
+                  ? d.lastSeen
+                  : typeof d.lastActive === 'number'
+                  ? d.lastActive
+                  : 0,
             };
 
             const live = computeUserLiveStatus(rawUser, now);
@@ -151,9 +213,6 @@ export function subscribeUsersRealtime(
   }
 }
 
-/**
- * Automatically counts unique online users using live presence verification.
- */
 export function countOnlineUsers(users: User[], now: number = Date.now()): number {
   const onlineUserIds = new Set<string>();
   for (const u of users) {
@@ -165,15 +224,12 @@ export function countOnlineUsers(users: User[], now: number = Date.now()): numbe
   return onlineUserIds.size;
 }
 
-/**
- * Automatically formats dynamic last-seen timestamps that update reactively with live time.
- */
 export function formatLastSeen(lastActiveOrSeen?: number, now: number = Date.now()): string {
   if (!lastActiveOrSeen) return 'Offline';
   const diffSec = Math.max(0, Math.floor((now - lastActiveOrSeen) / 1000));
   if (diffSec < 40) return 'Active just now';
-  if (diffSec < 75) return 'Active now';
-  if (diffSec < 120) return 'Last seen just now';
+  if (diffSec < 90) return 'Active now';
+  if (diffSec < 180) return 'Last seen just now';
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return `Last seen ${diffMin}m ago`;
   const diffHours = Math.floor(diffMin / 60);
@@ -184,9 +240,6 @@ export function formatLastSeen(lastActiveOrSeen?: number, now: number = Date.now
   return new Date(lastActiveOrSeen).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-/**
- * Formats short relative timestamps for chat previews and message headers.
- */
 export function formatRelativeTime(timestamp?: number, now: number = Date.now()): string {
   if (!timestamp) return '';
   const diff = Math.max(0, now - timestamp);

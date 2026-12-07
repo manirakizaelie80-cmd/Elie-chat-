@@ -76,7 +76,8 @@ export async function markAllNotificationsAsRead(userId: string): Promise<void> 
   const q = query(
     collection(db, 'notifications'),
     where('recipientId', '==', userId),
-    where('read', '==', false)
+    where('read', '==', false),
+    limit(50)
   );
 
   const snap = await getDocs(q);

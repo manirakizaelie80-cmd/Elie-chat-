@@ -1,12 +1,13 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { 
-  getFirestore, 
-  initializeFirestore, 
-  persistentLocalCache, 
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
   persistentMultipleTabManager,
-  doc, 
-  getDocFromServer 
+  CACHE_SIZE_UNLIMITED,
+  doc,
+  getDocFromServer,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -16,12 +17,13 @@ const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 let firestoreDb;
 try {
   firestoreDb = initializeFirestore(
-    app, 
+    app,
     {
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager(),
+        cacheSizeBytes: CACHE_SIZE_UNLIMITED,
       }),
-    }, 
+    },
     firebaseConfig.firestoreDatabaseId
   );
 } catch {
@@ -63,28 +65,43 @@ export interface QuotaStatus {
   isQuotaExhausted: boolean;
   message: string;
   timestamp?: number;
+  cooldownUntil?: number;
 }
+
+const QUOTA_COOLDOWN_MS = 5 * 60 * 1000; // 5-minute pause before auto-allowing background writes again
+const QUOTA_STORAGE_KEY = 'elie_firestore_quota_pause_until';
+const CONN_CHECKED_SESSION_KEY = 'elie_fb_conn_checked_v1';
 
 type QuotaListener = (status: QuotaStatus) => void;
 const quotaListeners = new Set<QuotaListener>();
 
-export let currentQuotaStatus: QuotaStatus = {
-  isQuotaExhausted: false,
-  message: '',
-};
-
-export function subscribeQuotaStatus(listener: QuotaListener): () => void {
-  quotaListeners.add(listener);
-  listener(currentQuotaStatus);
-  return () => quotaListeners.delete(listener);
+function loadInitialQuotaStatus(): QuotaStatus {
+  try {
+    const raw = sessionStorage.getItem(QUOTA_STORAGE_KEY);
+    if (raw) {
+      const until = Number(raw);
+      if (Number.isFinite(until) && until > Date.now()) {
+        return {
+          isQuotaExhausted: true,
+          message: 'Free daily quota limit reached. Elie Chat is operating in lightweight offline-cache mode.',
+          timestamp: Date.now(),
+          cooldownUntil: until,
+        };
+      }
+      sessionStorage.removeItem(QUOTA_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage restriction
+  }
+  return {
+    isQuotaExhausted: false,
+    message: '',
+  };
 }
 
-export function reportQuotaExhausted(customMessage?: string) {
-  currentQuotaStatus = {
-    isQuotaExhausted: true,
-    message: customMessage || 'Free daily quota limit reached. Elie Chat is operating in lightweight offline-cache mode.',
-    timestamp: Date.now(),
-  };
+export let currentQuotaStatus: QuotaStatus = loadInitialQuotaStatus();
+
+function notifyQuotaListeners() {
   quotaListeners.forEach((listener) => {
     try {
       listener(currentQuotaStatus);
@@ -94,9 +111,59 @@ export function reportQuotaExhausted(customMessage?: string) {
   });
 }
 
+export function subscribeQuotaStatus(listener: QuotaListener): () => void {
+  quotaListeners.add(listener);
+  listener(currentQuotaStatus);
+  return () => quotaListeners.delete(listener);
+}
+
+export function isQuotaSaverActive(): boolean {
+  if (!currentQuotaStatus.isQuotaExhausted) return false;
+  if (currentQuotaStatus.cooldownUntil && Date.now() >= currentQuotaStatus.cooldownUntil) {
+    // Cooldown expired: lift pause silently so next natural sync can test recovery
+    clearQuotaExhausted();
+    return false;
+  }
+  return true;
+}
+
+export function clearQuotaExhausted() {
+  try {
+    sessionStorage.removeItem(QUOTA_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  if (!currentQuotaStatus.isQuotaExhausted) return;
+  currentQuotaStatus = {
+    isQuotaExhausted: false,
+    message: '',
+  };
+  notifyQuotaListeners();
+}
+
+export function reportQuotaExhausted(customMessage?: string) {
+  const now = Date.now();
+  const cooldownUntil = now + QUOTA_COOLDOWN_MS;
+  try {
+    sessionStorage.setItem(QUOTA_STORAGE_KEY, String(cooldownUntil));
+  } catch {
+    // ignore
+  }
+  currentQuotaStatus = {
+    isQuotaExhausted: true,
+    message:
+      customMessage ||
+      'Free daily quota limit reached. Elie Chat is operating in lightweight offline-cache mode.',
+    timestamp: now,
+    cooldownUntil,
+  };
+  notifyQuotaListeners();
+}
+
 export function isQuotaError(error: unknown): boolean {
   if (!error) return false;
-  const str = String(error instanceof Error ? error.message : error).toLowerCase();
+  const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : '';
+  const str = `${code} ${String(error instanceof Error ? error.message : error)}`.toLowerCase();
   return (
     str.includes('resource-exhausted') ||
     str.includes('resource_exhausted') ||
@@ -122,25 +189,33 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map((provider) => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || [],
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
     },
     operationType,
     path,
   };
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  // Non-fatal error logging prevents unhandled exceptions from breaking UI
   if (import.meta.env.DEV) {
     console.debug('Dev Firestore Error Trace:', errInfo);
   }
 }
 
-// Test connection on boot as mandated (with quota and offline safety)
+// Test connection on boot (once per session & respects active quota saver / offline state)
 export async function testConnection() {
+  if (isQuotaSaverActive()) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   try {
+    if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(CONN_CHECKED_SESSION_KEY)) {
+      return;
+    }
     await getDocFromServer(doc(db, 'test', 'connection'));
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(CONN_CHECKED_SESSION_KEY, '1');
+    }
   } catch (error) {
     if (isQuotaError(error)) {
       reportQuotaExhausted();

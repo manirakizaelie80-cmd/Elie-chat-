@@ -835,46 +835,58 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
         const optimisticMsgId = `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
         const convId = isRoom ? `room__${currentRoom?.id}` : getConversationId(currentUser.id, directUser?.id || '', false);
+        const instantBlobUrl = URL.createObjectURL(audioBlob);
 
-        // Read audioBlob directly to permanent DataURL in ~5ms
-        const reader = new FileReader();
-        reader.onloadend = async () => {
-          const permanentAudioUrl = (reader.result as string) || URL.createObjectURL(audioBlob);
+        // 1. Show instant local preview while uploading (no huge base64 Firestore write)
+        onSendMessage({
+          id: optimisticMsgId,
+          text: '🎤 Voice note',
+          mediaUrl: instantBlobUrl,
+          mediaType: 'audio',
+          voiceAudio: instantBlobUrl,
+          voiceDuration: durationSec,
+          status: 'sending',
+        });
 
-          // 1. Dispatch immediately to chat feed & Firestore so both sender & receiver hear it permanently!
-          onSendMessage({
-            id: optimisticMsgId,
-            text: '🎤 Voice note',
-            mediaUrl: permanentAudioUrl,
-            mediaType: 'audio',
-            voiceAudio: permanentAudioUrl,
-            voiceDuration: durationSec,
-            status: 'sent',
+        // 2. Upload voice audio directly to Firebase Storage so Firestore receives only the tiny CDN URL
+        const extension = actualMime.includes('mp4') ? 'mp4' : actualMime.includes('ogg') ? 'ogg' : 'webm';
+        const audioFile = new File([audioBlob], `voicenote_${Date.now()}.${extension}`, { type: actualMime });
+
+        try {
+          const res = await uploadChatMedia({
+            file: audioFile,
+            conversationId: convId,
+            userId: currentUser.id,
           });
 
-          // 2. High-speed background cloud upload to Firebase Storage for CDN URL
-          const extension = actualMime.includes('mp4') ? 'mp4' : actualMime.includes('ogg') ? 'ogg' : 'webm';
-          const audioFile = new File([audioBlob], `voicenote_${Date.now()}.${extension}`, { type: actualMime });
-
-          try {
-            const res = await uploadChatMedia({
-              file: audioFile,
-              conversationId: convId,
-              userId: currentUser.id,
+          if (res.mediaUrl && onUpdateMessage) {
+            onUpdateMessage(optimisticMsgId, {
+              mediaUrl: res.mediaUrl,
+              voiceAudio: res.mediaUrl,
+              storagePath: res.storagePath,
+              mimeType: res.mimeType,
+              fileSize: res.fileSize,
+              status: 'sent',
             });
-
-            if (res.mediaUrl && onUpdateMessage) {
-              onUpdateMessage(optimisticMsgId, {
-                mediaUrl: res.mediaUrl,
-                voiceAudio: res.mediaUrl,
-                status: 'sent',
-              });
-            }
-          } catch (uploadErr) {
-            console.warn('Voice note CDN upload fallback (already permanent via DataURL):', uploadErr);
           }
-        };
-        reader.readAsDataURL(audioBlob);
+        } catch (uploadErr) {
+          // Compact DataURL fallback only when Storage upload is unavailable and audio is small enough for Firestore
+          if (audioBlob.size <= 220 * 1024) {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const fallbackDataUrl = reader.result as string | undefined;
+              if (fallbackDataUrl && onUpdateMessage) {
+                onUpdateMessage(optimisticMsgId, {
+                  voiceAudio: fallbackDataUrl,
+                  status: 'sent',
+                });
+              }
+            };
+            reader.readAsDataURL(audioBlob);
+          } else {
+            console.warn('Voice note CDN upload failed:', uploadErr);
+          }
+        }
       };
 
       // Start recording with 200ms timeslices for smooth audio collection

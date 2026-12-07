@@ -29,7 +29,7 @@ import {
 import { getStoredLanguage, saveStoredLanguage, t } from './utils/i18n';
 import { META_AI_ROOM_ID } from './utils/metaAiClient';
 import { enableNetwork } from 'firebase/firestore';
-import { db, subscribeQuotaStatus, QuotaStatus } from './firebase';
+import { db, subscribeQuotaStatus, QuotaStatus, clearQuotaExhausted, testConnection, isQuotaSaverActive } from './firebase';
 import { PeerMeshManager } from './utils/peerMesh';
 import { getUserMediaSafe, buildMediaConstraints, acquireCameraTrack } from './utils/mediaFallback';
 import { saveUserRealtime, countOnlineUsers } from './utils/userSync';
@@ -52,7 +52,11 @@ import {
   markMessagesAsReadRealtime, 
   updateMessageReactionsRealtime, 
   deleteMessageRealtime,
-  getConversationId
+  getConversationId,
+  getCachedConversationMessages,
+  getCachedRecentMessages,
+  getGroupLastReadMap,
+  markGroupRoomReadLocally
 } from './utils/messageSync';
 import {
   startOutgoingCall,
@@ -278,7 +282,7 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>(INITIAL_MESSAGES);
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
   const [activeCalls, setActiveCalls] = useState<ActiveCall[]>([]);
-  const [messagePageSize, setMessagePageSize] = useState<number>(30);
+  const [messagePageSize, setMessagePageSize] = useState<number>(20);
   const [isLoadingEarlierMessages, setIsLoadingEarlierMessages] = useState<boolean>(false);
   const [quotaStatus, setQuotaStatus] = useState<QuotaStatus>({ isQuotaExhausted: false, message: '' });
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -337,7 +341,7 @@ export default function App() {
   const [userSubmittedRequests, setUserSubmittedRequests] = useState<JoinRequest[]>([]);
   const [notifications, setNotifications] = useState<InAppNotification[]>([]);
   const [incomingContactRequests, setIncomingContactRequests] = useState<ContactRequest[]>([]);
-  const [allRecentMessages, setAllRecentMessages] = useState<Message[]>([]);
+  const [allRecentMessages, setAllRecentMessages] = useState<Message[]>(() => getCachedRecentMessages());
 
   // Incoming Call State
   const [incomingCallData, setIncomingCallData] = useState<{
@@ -375,6 +379,11 @@ export default function App() {
   const pendingInvitationsRef = useRef<GroupInvitation[]>(pendingInvitations);
   const activeDirectUserIdRef = useRef<string | null>(activeDirectUserId);
   const activeRoomIdRef = useRef<string | null>(activeRoomId);
+  const messagesRef = useRef<Message[]>(messages);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   useEffect(() => {
     activeDirectUserIdRef.current = activeDirectUserId;
@@ -641,25 +650,26 @@ export default function App() {
     };
   }, []);
 
-  // Real-Time Firestore Presence: Heartbeat throttled to 65s with Idle & Hidden Tab Sleep
+  // Real-Time Firestore Presence: Lightweight 2-field heartbeat throttled to 180s with Idle, Hidden & Quota Sleep
   useEffect(() => {
     saveUserRealtime(currentUserRef.current, selfPeerId).catch(console.error);
     lastPresenceSavedRef.current = Date.now();
 
     const interval = setInterval(() => {
-      // 1. Skip if browser tab is hidden/backgrounded
-      if (document.hidden) return;
-      // 2. Skip if user has been idle (> 2.5 minutes) without mouse or key interaction
-      if (Date.now() - lastUserInteractionRef.current > 150000) return;
-      // 3. Minimum 58s throttle
-      if (Date.now() - lastPresenceSavedRef.current < 58000) return;
+      if (document.hidden || isQuotaSaverActive()) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      // Pause Firestore heartbeats if user is idle (> 3 minutes); PeerMesh keeps local peers instant
+      if (Date.now() - lastUserInteractionRef.current > 180000) return;
+      if (Date.now() - lastPresenceSavedRef.current < 160000) return;
 
       lastPresenceSavedRef.current = Date.now();
-      saveUserRealtime(currentUserRef.current, selfPeerId).catch(console.error);
-    }, 65000);
+      saveUserRealtime(currentUserRef.current, selfPeerId, { isHeartbeat: true }).catch(console.error);
+    }, 180000);
 
     const handleBeforeUnload = () => {
-      saveUserRealtime({ ...currentUserRef.current, status: 'offline' }, selfPeerId).catch(() => {});
+      if (!isQuotaSaverActive() && (typeof navigator === 'undefined' || navigator.onLine)) {
+        saveUserRealtime({ ...currentUserRef.current, status: 'offline' }, selfPeerId).catch(() => {});
+      }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
 
@@ -669,13 +679,18 @@ export default function App() {
     };
   }, [currentUser.id, selfPeerId]);
 
+  const sortedContactsKey = useMemo(
+    () => [...(currentUser.contacts || [])].sort().join(','),
+    [currentUser.contacts]
+  );
+
   // Real-Time Firestore Presence & Contacts Subscription: Only approved contacts are loaded (Zero-Public-Discovery)
   useEffect(() => {
-    const contactIds = currentUser.contacts || [];
+    const contactIds = currentUserRef.current.contacts || [];
     const unsubscribe = subscribeUserContactsRealtime(currentUser.id, contactIds, (approvedContacts: User[]) => {
       setUsers(() => {
         const map = new Map<string, User>();
-        map.set(currentUser.id, currentUser);
+        map.set(currentUser.id, currentUserRef.current);
 
         for (const u of approvedContacts) {
           if (u.id === currentUser.id) continue;
@@ -688,7 +703,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [currentUser.id, JSON.stringify(currentUser.contacts || [])]);
+  }, [currentUser.id, sortedContactsKey]);
 
   // Enable mobile device notifications handler
   const handleEnableDeviceAlerts = useCallback(async () => {
@@ -915,15 +930,27 @@ export default function App() {
   // Real-Time Firestore Subscription: Channels & Groups
   useEffect(() => {
     const unsubscribe = subscribeRoomsRealtime((firestoreRooms) => {
-      // Seed missing default rooms at most once per session to eliminate write loops
+      // Seed missing default rooms at most once across sessions to avoid repeat writes
       if (!hasSeededRoomsRef.current && firestoreRooms.length > 0) {
         hasSeededRoomsRef.current = true;
-        const existingIds = new Set(firestoreRooms.map((r) => r.id));
-        DEFAULT_ROOMS.forEach((r) => {
-          if (!existingIds.has(r.id)) {
-            saveRoomRealtime(r).catch(console.error);
+        const alreadySeededLocally = localStorage.getItem('elie_default_rooms_seeded_v1') === '1';
+        if (!alreadySeededLocally) {
+          const existingIds = new Set(firestoreRooms.map((r) => r.id));
+          let missingCount = 0;
+          DEFAULT_ROOMS.forEach((r) => {
+            if (!existingIds.has(r.id)) {
+              missingCount++;
+              saveRoomRealtime(r).catch(console.error);
+            }
+          });
+          if (missingCount === 0) {
+            try {
+              localStorage.setItem('elie_default_rooms_seeded_v1', '1');
+            } catch {
+              // ignore
+            }
           }
-        });
+        }
       }
 
       setRooms(() => {
@@ -962,7 +989,7 @@ export default function App() {
 
   // Reset message pagination when switching rooms or peers
   useEffect(() => {
-    setMessagePageSize(30);
+    setMessagePageSize(20);
   }, [activeRoomId, activeDirectUserId]);
 
   // Subscribe to Firestore Quota status
@@ -975,7 +1002,7 @@ export default function App() {
 
   const handleLoadEarlierMessages = useCallback(() => {
     setIsLoadingEarlierMessages(true);
-    setMessagePageSize((prev) => prev + 25);
+    setMessagePageSize((prev) => prev + 20);
     setTimeout(() => {
       setIsLoadingEarlierMessages(false);
     }, 400);
@@ -992,15 +1019,30 @@ export default function App() {
 
     // Check if group is private and user is unauthorized (allow members and invited users full access to chat history)
     if (isGroup) {
-      const room = rooms.find((r) => r.id === targetId);
-      const isInvited = pendingInvitations.some((inv) => inv.groupId === targetId);
+      const room = roomsRef.current.find((r) => r.id === targetId);
+      const isInvited = pendingInvitationsRef.current.some((inv) => inv.groupId === targetId);
       if (room?.isPrivate && !isGroupMember(room, currentUser.id) && !isInvited) {
         setMessages([]);
         return;
       }
+      // Track group room read timestamp locally (zero Firestore writes)
+      markGroupRoomReadLocally(targetId);
+      setUnreadCounts((prev) => {
+        const key = `room__${targetId}`;
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
     }
 
     const conversationId = getConversationId(currentUser.id, targetId, isGroup);
+
+    // Hydrate cached messages immediately for instant render & offline resilience
+    const cachedMsgs = getCachedConversationMessages(conversationId);
+    if (cachedMsgs.length > 0) {
+      setMessages(cachedMsgs);
+    }
 
     const unsubscribe = subscribeConversationMessages(
       conversationId,
@@ -1017,13 +1059,11 @@ export default function App() {
           return [...cloudMessages, ...stillPending];
         });
 
-        // Mark incoming messages as delivered
+        // Mark 1-on-1 DM messages delivered & read in Firestore; groups are tracked locally
         markMessagesAsDeliveredRealtime(cloudMessages, currentUser.id).catch(console.error);
-
-        // Mark as read when viewer is in chat
         markMessagesAsReadRealtime(
-          cloudMessages, 
-          currentUser.id, 
+          cloudMessages,
+          currentUser.id,
           currentUser.readReceiptsEnabled !== false
         ).catch(console.error);
       },
@@ -1033,9 +1073,9 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [activeRoomId, activeDirectUserId, currentUser.id, currentUser.readReceiptsEnabled, rooms, pendingInvitations, messagePageSize]);
+  }, [activeRoomId, activeDirectUserId, currentUser.id, currentUser.readReceiptsEnabled, rooms.length, pendingInvitations.length, messagePageSize]);
 
-  // Real-Time Firestore Subscription: Track all messages, properly scoped DM unread counts & new-message alerts
+  // Real-Time Firestore Subscription: Track recent messages, DM & local group unread counts, and new-message alerts
   const seenMessageIdsRef = useRef<Set<string>>(new Set());
   const hasLoadedInitialMessagesRef = useRef<boolean>(false);
 
@@ -1046,10 +1086,11 @@ export default function App() {
     const unsubscribe = subscribeAllMessagesRealtime((allMessages: Message[]) => {
       setAllRecentMessages(allMessages);
       const counts: Record<string, number> = {};
+      const groupLastReadMap = getGroupLastReadMap();
 
       allMessages.forEach((msg: Message) => {
         if (msg.senderId === currentUser.id) return;
-        // Scoped DM check: only count 1-on-1 DMs where currentUser is the recipient!
+        // Scoped DM check: only count 1-on-1 DMs where currentUser is the recipient
         if (!msg.isGroup && msg.targetId !== currentUser.id) return;
         // Private group check: only count unread for private groups where user is an active member
         if (msg.isGroup) {
@@ -1057,10 +1098,20 @@ export default function App() {
           if (room?.isPrivate && !isGroupMember(room, currentUser.id)) return;
         }
 
-        const isRead = msg.readBy && msg.readBy.includes(currentUser.id);
-        if (!isRead) {
-          const key = msg.isGroup ? `room__${msg.targetId}` : [currentUser.id, msg.senderId].sort().join('__');
-          counts[key] = (counts[key] || 0) + 1;
+        if (msg.isGroup) {
+          const currentlyViewingRoom =
+            activeDirectUserIdRef.current === null && activeRoomIdRef.current === msg.targetId;
+          const lastReadTs = groupLastReadMap[msg.targetId] || 0;
+          if (!currentlyViewingRoom && msg.timestamp > lastReadTs) {
+            const key = `room__${msg.targetId}`;
+            counts[key] = (counts[key] || 0) + 1;
+          }
+        } else {
+          const isRead = msg.readBy && msg.readBy.includes(currentUser.id);
+          if (!isRead) {
+            const key = [currentUser.id, msg.senderId].sort().join('__');
+            counts[key] = (counts[key] || 0) + 1;
+          }
         }
       });
 
@@ -1914,23 +1965,34 @@ export default function App() {
     };
 
     // Instant local state update (< 0.1ms)
+    messagesRef.current = [...messagesRef.current, newMsg];
     setMessages((prev) => [...prev, newMsg]);
 
-    // Permanently save to Firestore so both sender and receiver immediately see the message!
-    await saveMessageRealtime(newMsg).catch(console.error);
+    // Defer cloud write if uploading local media/voice note ('sending'); saves double base64 write units
+    if (payload.status !== 'sending') {
+      await saveMessageRealtime(newMsg).catch(console.error);
+    }
 
     return msgId;
   };
 
   // Update existing message with uploaded permanent media URL and save to Firestore
   const handleUpdateMessage = async (messageId: string, updates: Partial<Message>) => {
-    // 1. Update local state
-    setMessages((prev) =>
-      prev.map((m) => (m.id === messageId ? { ...m, ...updates } : m))
-    );
+    const existing = messagesRef.current.find((m) => m.id === messageId);
+    const merged = existing ? { ...existing, ...updates } : null;
 
-    // 2. Permanently persist media updates to Firestore for sender & receiver
-    await updateMessageMediaRealtime(messageId, updates).catch(console.error);
+    // 1. Update local state synchronously
+    if (merged) {
+      messagesRef.current = messagesRef.current.map((m) => (m.id === messageId ? merged : m));
+    }
+    setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, ...updates } : m)));
+
+    // 2. Permanently persist full message (if deferred during 'sending') or media fields once
+    if (existing?.status === 'sending' && merged && merged.status !== 'sending') {
+      await saveMessageRealtime(merged).catch(console.error);
+    } else {
+      await updateMessageMediaRealtime(messageId, updates).catch(console.error);
+    }
   };
 
   // Send Reaction
@@ -2151,18 +2213,32 @@ export default function App() {
       {/* Firestore Spark Free Quota Status Notification */}
       {quotaStatus.isQuotaExhausted && (
         <div className="bg-amber-950/90 border-b border-amber-500/40 px-4 py-2 text-xs text-amber-200 flex items-center justify-between gap-3 shrink-0 z-30 animate-fadeIn">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
-            <span>
+            <span className="truncate">
               <strong>{strings.quotaSaver}</strong> {strings.quotaSaverDesc}
             </span>
           </div>
-          <button
-            onClick={() => setQuotaStatus({ isQuotaExhausted: false, message: '' })}
-            className="text-amber-400 hover:text-white px-2.5 py-0.5 rounded text-[11px] font-medium bg-amber-900/50 hover:bg-amber-800 transition-colors shrink-0"
-          >
-            {strings.dismiss}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                clearQuotaExhausted();
+                enableNetwork(db).catch(() => {});
+                testConnection().catch(() => {});
+              }}
+              className="text-amber-100 hover:text-white px-2.5 py-0.5 rounded text-[11px] font-semibold bg-amber-700/70 hover:bg-amber-600 transition-colors"
+            >
+              {strings.retrySync}
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuotaStatus({ isQuotaExhausted: false, message: '' })}
+              className="text-amber-400 hover:text-white px-2.5 py-0.5 rounded text-[11px] font-medium bg-amber-900/50 hover:bg-amber-800 transition-colors"
+            >
+              {strings.dismiss}
+            </button>
+          </div>
         </div>
       )}
 

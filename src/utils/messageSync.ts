@@ -1,25 +1,145 @@
-import { 
-  collection, 
-  doc, 
-  setDoc, 
-  updateDoc, 
-  deleteDoc, 
-  onSnapshot, 
-  query, 
-  where, 
+import {
+  collection,
+  doc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
+  query,
+  where,
   orderBy,
-  limit, 
+  limit,
   arrayUnion,
-  writeBatch
+  writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
 import { Message } from '../types';
+
+const PROCESSED_DELIVERY_KEY = 'elie_processed_delivery_ids_v1';
+const PROCESSED_READ_KEY = 'elie_processed_read_ids_v1';
+const GROUP_LAST_READ_KEY = 'elie_group_last_read_v1';
+const CONV_CACHE_PREFIX = 'elie_conv_msgs_v1_';
+const RECENT_MSGS_CACHE_KEY = 'elie_recent_msgs_cache_v1';
+
+function loadIdSet(key: string): Set<string> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) return new Set(arr.slice(-400));
+    }
+  } catch {
+    // ignore
+  }
+  return new Set<string>();
+}
+
+function persistIdSet(key: string, set: Set<string>) {
+  try {
+    const arr = Array.from(set).slice(-400);
+    localStorage.setItem(key, JSON.stringify(arr));
+  } catch {
+    // ignore quota/storage errors
+  }
+}
+
+// Persistent sets prevent reloading tabs/browsers from re-writing delivered/read statuses
+const processedDeliveryIds = loadIdSet(PROCESSED_DELIVERY_KEY);
+const processedReadIds = loadIdSet(PROCESSED_READ_KEY);
+
+// Local group room last-read timestamps (zero Firestore write cost for group unread badges)
+export function getGroupLastReadMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(GROUP_LAST_READ_KEY);
+    if (raw) return JSON.parse(raw) || {};
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export function markGroupRoomReadLocally(roomId: string, timestamp: number = Date.now()) {
+  if (!roomId) return;
+  try {
+    const map = getGroupLastReadMap();
+    if ((map[roomId] || 0) < timestamp) {
+      map[roomId] = timestamp;
+      localStorage.setItem(GROUP_LAST_READ_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getCachedConversationMessages(conversationId: string): Message[] {
+  try {
+    const raw = localStorage.getItem(`${CONV_CACHE_PREFIX}${conversationId}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function cacheConversationMessages(conversationId: string, msgs: Message[]) {
+  try {
+    // Strip huge inline base64 strings before localStorage caching to stay light
+    const compact = msgs.slice(-25).map((m) => ({
+      ...m,
+      senderAvatar: m.senderAvatar?.startsWith('data:') && m.senderAvatar.length > 2048 ? '' : m.senderAvatar,
+      voiceAudio: m.voiceAudio?.startsWith('data:') && m.voiceAudio.length > 60000 ? undefined : m.voiceAudio,
+      mediaUrl: m.mediaUrl?.startsWith('data:') && m.mediaUrl.length > 60000 ? undefined : m.mediaUrl,
+    }));
+    localStorage.setItem(`${CONV_CACHE_PREFIX}${conversationId}`, JSON.stringify(compact));
+  } catch {
+    // ignore
+  }
+}
+
+export function getCachedRecentMessages(): Message[] {
+  try {
+    const raw = localStorage.getItem(RECENT_MSGS_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function cacheRecentMessages(msgs: Message[]) {
+  try {
+    const compact = msgs.slice(-20).map((m) => ({
+      ...m,
+      senderAvatar: m.senderAvatar?.startsWith('data:') && m.senderAvatar.length > 2048 ? '' : m.senderAvatar,
+      voiceAudio: m.voiceAudio?.startsWith('data:') ? undefined : m.voiceAudio,
+      mediaUrl: m.mediaUrl?.startsWith('data:') ? undefined : m.mediaUrl,
+    }));
+    localStorage.setItem(RECENT_MSGS_CACHE_KEY, JSON.stringify(compact));
+  } catch {
+    // ignore
+  }
+}
 
 export function getConversationId(currentUserId: string, targetId: string, isGroup: boolean): string {
   if (isGroup) {
     return `room__${targetId}`;
   }
   return [currentUserId, targetId].sort().join('__');
+}
+
+function sanitizeAvatarForMessageDoc(avatar?: string): string | undefined {
+  if (!avatar) return undefined;
+  // Never store giant base64 avatar copies inside every message document (saves up to 500 write/read units per msg)
+  if (avatar.startsWith('data:') && avatar.length > 2048) {
+    return undefined;
+  }
+  return avatar.slice(0, 1000);
 }
 
 export async function saveMessageRealtime(message: Message): Promise<void> {
@@ -36,15 +156,25 @@ export async function saveMessageRealtime(message: Message): Promise<void> {
       timestamp: message.timestamp || Date.now(),
     };
 
-    if (message.senderAvatar) data.senderAvatar = message.senderAvatar.slice(0, 500000);
+    const compactAvatar = sanitizeAvatarForMessageDoc(message.senderAvatar);
+    if (compactAvatar) data.senderAvatar = compactAvatar;
     if (message.text !== undefined) data.text = message.text.slice(0, 5000);
-    if (message.mediaUrl) data.mediaUrl = message.mediaUrl.slice(0, 1000000);
+
+    // Prevent storing duplicate huge data URLs in both mediaUrl and voiceAudio
+    const hasVoiceDataUrl = Boolean(message.voiceAudio?.startsWith('data:'));
+    if (message.mediaUrl && !(hasVoiceDataUrl && message.mediaUrl === message.voiceAudio)) {
+      if (!message.mediaUrl.startsWith('blob:')) {
+        data.mediaUrl = message.mediaUrl.slice(0, 1000000);
+      }
+    }
     if (message.mediaType) data.mediaType = message.mediaType;
     if (message.fileName) data.fileName = message.fileName.slice(0, 256);
     if (message.fileSize !== undefined) data.fileSize = Math.max(0, Number(message.fileSize) || 0);
     if (message.storagePath) data.storagePath = message.storagePath.slice(0, 500);
     if (message.mimeType) data.mimeType = message.mimeType.slice(0, 150);
-    if (message.voiceAudio) data.voiceAudio = message.voiceAudio;
+    if (message.voiceAudio && !message.voiceAudio.startsWith('blob:')) {
+      data.voiceAudio = message.voiceAudio;
+    }
     if (message.voiceDuration !== undefined) data.voiceDuration = message.voiceDuration;
     if (message.replyTo) data.replyTo = message.replyTo;
     if (message.reactions) data.reactions = message.reactions;
@@ -60,7 +190,7 @@ export async function saveMessageRealtime(message: Message): Promise<void> {
 export function subscribeConversationMessages(
   conversationId: string,
   onMessagesUpdate: (messages: Message[]) => void,
-  messageLimit: number = 30
+  messageLimit: number = 20
 ): () => void {
   const path = 'messages';
   try {
@@ -104,8 +234,8 @@ export function subscribeConversationMessages(
           }
         });
 
-        // Chronological sort
         list.sort((a, b) => a.timestamp - b.timestamp);
+        cacheConversationMessages(conversationId, list);
         onMessagesUpdate(list);
       },
       (error) => {
@@ -122,7 +252,7 @@ export function subscribeConversationMessages(
 
 export function subscribeAllMessagesRealtime(
   onMessagesUpdate: (messages: Message[]) => void,
-  messageLimit: number = 25
+  messageLimit: number = 15
 ): () => void {
   const path = 'messages';
   try {
@@ -167,6 +297,7 @@ export function subscribeAllMessagesRealtime(
         });
 
         list.sort((a, b) => a.timestamp - b.timestamp);
+        cacheRecentMessages(list);
         onMessagesUpdate(list);
       },
       (error) => {
@@ -181,54 +312,71 @@ export function subscribeAllMessagesRealtime(
   }
 }
 
-// In-memory sets to prevent redundant repeated writes in the same session and save write quota
-const processedDeliveryIds = new Set<string>();
-const processedReadIds = new Set<string>();
-
-// Mark messages as delivered in a single batch without duplicate writes
+// Mark 1-on-1 DM messages as delivered in a single batch (skip group rooms to eliminate write/push storms)
 export async function markMessagesAsDeliveredRealtime(
   messages: Message[],
   currentUserId: string
 ): Promise<void> {
+  if (isQuotaSaverActive()) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
   const undelivered = messages.filter(
-    (m) => m.senderId !== currentUserId && m.status === 'sent' && !processedDeliveryIds.has(m.id)
+    (m) =>
+      !m.isGroup &&
+      m.targetId === currentUserId &&
+      m.senderId !== currentUserId &&
+      m.status === 'sent' &&
+      !processedDeliveryIds.has(m.id)
   );
   if (undelivered.length === 0) return;
 
-  undelivered.forEach((m) => processedDeliveryIds.add(m.id));
-
-  // Batch commit up to 20 to preserve quota in one network write
-  const batch = writeBatch(db);
   const toUpdate = undelivered.slice(0, 20);
+  toUpdate.forEach((m) => processedDeliveryIds.add(m.id));
+  persistIdSet(PROCESSED_DELIVERY_KEY, processedDeliveryIds);
+
+  const batch = writeBatch(db);
   toUpdate.forEach((m) => {
     batch.update(doc(db, 'messages', m.id), { status: 'delivered' });
   });
 
   try {
     await batch.commit();
-  } catch {
-    // ignore concurrent update
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'messages/batch-delivered');
   }
 }
 
-// Mark messages as read in a single batch without duplicate writes
+// Mark 1-on-1 DM messages as read in Firestore; track group rooms locally at zero Firestore cost
 export async function markMessagesAsReadRealtime(
   messages: Message[],
   currentUserId: string,
   readReceiptsEnabled: boolean = true
 ): Promise<void> {
-  const unreadMessages = messages.filter(
+  // Always mark group rooms read locally so unread badges clear without burning Firestore write quota
+  for (const m of messages) {
+    if (m.isGroup && m.targetId) {
+      markGroupRoomReadLocally(m.targetId, m.timestamp);
+    }
+  }
+
+  if (isQuotaSaverActive()) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+  const unreadDirectMessages = messages.filter(
     (m) =>
+      !m.isGroup &&
+      m.targetId === currentUserId &&
       m.senderId !== currentUserId &&
       (!m.readBy || !m.readBy.includes(currentUserId)) &&
       !processedReadIds.has(m.id)
   );
-  if (unreadMessages.length === 0) return;
+  if (unreadDirectMessages.length === 0) return;
 
-  unreadMessages.forEach((m) => processedReadIds.add(m.id));
+  const toUpdate = unreadDirectMessages.slice(0, 20);
+  toUpdate.forEach((m) => processedReadIds.add(m.id));
+  persistIdSet(PROCESSED_READ_KEY, processedReadIds);
 
   const batch = writeBatch(db);
-  const toUpdate = unreadMessages.slice(0, 20);
   toUpdate.forEach((m) => {
     const updates: Record<string, any> = {
       readBy: arrayUnion(currentUserId),
@@ -246,15 +394,16 @@ export async function markMessagesAsReadRealtime(
 
   try {
     await batch.commit();
-  } catch {
-    // ignore concurrent update
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'messages/batch-read');
   }
 }
 
 export async function updateMessageReactionsRealtime(
-  messageId: string, 
+  messageId: string,
   reactions: Record<string, string[]>
 ): Promise<void> {
+  if (isQuotaSaverActive()) return;
   const path = `messages/${messageId}`;
   try {
     await updateDoc(doc(db, 'messages', messageId), {
@@ -282,15 +431,19 @@ export async function updateMessageMediaRealtime(
   const path = `messages/${messageId}`;
   try {
     const clean: Record<string, any> = {};
-    if (updates.mediaUrl) clean.mediaUrl = updates.mediaUrl.slice(0, 1000000);
+    if (updates.mediaUrl && !updates.mediaUrl.startsWith('blob:')) {
+      clean.mediaUrl = updates.mediaUrl.slice(0, 1000000);
+    }
     if (updates.mediaType) clean.mediaType = updates.mediaType;
     if (updates.fileName) clean.fileName = updates.fileName.slice(0, 256);
     if (updates.fileSize !== undefined) clean.fileSize = Math.max(0, Number(updates.fileSize) || 0);
     if (updates.storagePath) clean.storagePath = updates.storagePath.slice(0, 500);
     if (updates.mimeType) clean.mimeType = updates.mimeType.slice(0, 150);
-    if (updates.voiceAudio) clean.voiceAudio = updates.voiceAudio;
+    if (updates.voiceAudio && !updates.voiceAudio.startsWith('blob:')) {
+      clean.voiceAudio = updates.voiceAudio;
+    }
     if (updates.voiceDuration !== undefined) clean.voiceDuration = updates.voiceDuration;
-    clean.status = updates.status === 'sending' ? 'sent' : (updates.status || 'sent');
+    clean.status = updates.status === 'sending' ? 'sent' : updates.status || 'sent';
 
     await setDoc(doc(db, 'messages', messageId), clean, { merge: true });
   } catch (error) {

@@ -373,9 +373,15 @@ export async function startOutgoingCall(params: {
   const callDocRef = doc(db, 'calls', callId);
   const callerCandidatesCol = collection(db, 'calls', callId, 'callerCandidates');
   const receiverCandidatesCol = collection(db, 'calls', callId, 'receiverCandidates');
+  const seenLocalCandidates = new Set<string>();
+  let sentCandidateCount = 0;
 
   pc.onicecandidate = async (event) => {
-    if (event.candidate) {
+    if (event.candidate && event.candidate.candidate) {
+      const candKey = `${event.candidate.sdpMid || ''}:${event.candidate.candidate}`;
+      if (seenLocalCandidates.has(candKey) || sentCandidateCount >= 18) return;
+      seenLocalCandidates.add(candKey);
+      sentCandidateCount++;
       try {
         await addDoc(callerCandidatesCol, {
           candidate: event.candidate.candidate,
@@ -598,9 +604,15 @@ export async function answerIncomingCall(params: {
   const callDocRef = doc(db, 'calls', callId);
   const callerCandidatesCol = collection(db, 'calls', callId, 'callerCandidates');
   const receiverCandidatesCol = collection(db, 'calls', callId, 'receiverCandidates');
+  const seenLocalCandidates = new Set<string>();
+  let sentCandidateCount = 0;
 
   pc.onicecandidate = async (event) => {
-    if (event.candidate) {
+    if (event.candidate && event.candidate.candidate) {
+      const candKey = `${event.candidate.sdpMid || ''}:${event.candidate.candidate}`;
+      if (seenLocalCandidates.has(candKey) || sentCandidateCount >= 18) return;
+      seenLocalCandidates.add(candKey);
+      sentCandidateCount++;
       try {
         await addDoc(receiverCandidatesCol, {
           candidate: event.candidate.candidate,
@@ -769,6 +781,8 @@ export async function answerIncomingCall(params: {
   };
 }
 
+const lastCallMediaStateMap = new Map<string, string>();
+
 export async function updateCallParticipantMediaState(
   callId: string,
   role: 'caller' | 'receiver',
@@ -783,6 +797,12 @@ export async function updateCallParticipantMediaState(
     updates[role === 'caller' ? 'callerCameraOff' : 'receiverCameraOff'] = state.isCameraOff;
   }
   if (Object.keys(updates).length === 0) return;
+
+  const stateKey = `${callId}:${role}`;
+  const stateSig = JSON.stringify(updates);
+  if (lastCallMediaStateMap.get(stateKey) === stateSig) return;
+  lastCallMediaStateMap.set(stateKey, stateSig);
+
   try {
     await updateDoc(callDocRef, updates);
   } catch {

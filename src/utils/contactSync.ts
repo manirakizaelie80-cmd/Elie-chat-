@@ -17,6 +17,28 @@ import { User, ContactRequest, PublicUserProfile, UserPrivacySettings, Contact }
 import { normalizeUsername } from './auth';
 import { computeUserLiveStatus } from './userSync';
 
+const VERIFIED_BACKFILLS_KEY = 'elie_verified_contact_backfills_v1';
+const verifiedBackfillIds: Set<string> = (() => {
+  try {
+    const raw = localStorage.getItem(VERIFIED_BACKFILLS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.slice(-200));
+    }
+  } catch {
+    // ignore
+  }
+  return new Set<string>();
+})();
+
+function persistVerifiedBackfills() {
+  try {
+    localStorage.setItem(VERIFIED_BACKFILLS_KEY, JSON.stringify(Array.from(verifiedBackfillIds).slice(-200)));
+  } catch {
+    // ignore
+  }
+}
+
 /**
  * Search a user strictly by their exact unique username.
  * Protects user privacy: only returns public profile fields (name, username, avatar, status).
@@ -433,6 +455,8 @@ export function subscribeUserContactsRealtime(
     limit(100)
   );
 
+  let backfillExecuted = false;
+
   const unsubContactsColl = onSnapshot(
     contactsQuery,
     (snapshot) => {
@@ -442,6 +466,7 @@ export function subscribeUserContactsRealtime(
         if (c.contactId && c.contactId !== currentUserId) {
           currentIds.add(c.contactId);
           activeContactIds.add(c.contactId);
+          verifiedBackfillIds.add(`${currentUserId}_${c.contactId}`);
           syncContactUserDoc(c.contactId);
         }
       });
@@ -455,39 +480,46 @@ export function subscribeUserContactsRealtime(
         }
       }
 
+      // Only run one-time legacy backfill for IDs NOT already present in the /contacts snapshot
+      if (!backfillExecuted && legacyContactIds.length > 0) {
+        backfillExecuted = true;
+        legacyContactIds.forEach((contactId) => {
+          if (!contactId || contactId === currentUserId) return;
+          syncContactUserDoc(contactId);
+
+          if (currentIds.has(contactId)) return;
+          const permanentId = `${currentUserId}_${contactId}`;
+          if (!verifiedBackfillIds.has(permanentId)) {
+            verifiedBackfillIds.add(permanentId);
+            persistVerifiedBackfills();
+            getDoc(doc(db, 'contacts', permanentId))
+              .then((permSnap) => {
+                if (!permSnap.exists()) {
+                  setDoc(
+                    doc(db, 'contacts', permanentId),
+                    {
+                      id: permanentId,
+                      userId: currentUserId,
+                      contactId,
+                      status: 'active',
+                      createdAt: Date.now(),
+                      updatedAt: Date.now(),
+                    },
+                    { merge: true }
+                  ).catch(() => {});
+                }
+              })
+              .catch(() => {});
+          }
+        });
+      }
+
       emitContacts();
     },
     (err) => {
-      console.warn('Error subscribing to permanent contacts collection:', err);
+      handleFirestoreError(err, OperationType.LIST, 'contacts');
     }
   );
-
-  // In-memory set of verified backfill contacts to avoid repeat getDoc reads on every snapshot
-  const verifiedBackfillIds = new Set<string>();
-
-  // Initial one-time sync with any legacy ids passed in (no permanent onSnapshot listener on own profile)
-  legacyContactIds.forEach((contactId) => {
-    if (contactId && contactId !== currentUserId) {
-      syncContactUserDoc(contactId);
-
-      const permanentId = `${currentUserId}_${contactId}`;
-      if (!verifiedBackfillIds.has(permanentId)) {
-        verifiedBackfillIds.add(permanentId);
-        getDoc(doc(db, 'contacts', permanentId)).then((permSnap) => {
-          if (!permSnap.exists()) {
-            setDoc(doc(db, 'contacts', permanentId), {
-              id: permanentId,
-              userId: currentUserId,
-              contactId,
-              status: 'active',
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-            }, { merge: true }).catch(() => {});
-          }
-        }).catch(() => {});
-      }
-    }
-  });
 
   return () => {
     unsubContactsColl();

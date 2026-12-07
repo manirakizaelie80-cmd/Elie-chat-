@@ -133,6 +133,7 @@ export interface TranslationStrings {
   dismiss: string;
   quotaSaver: string;
   quotaSaverDesc: string;
+  retrySync: string;
 
   // Meta AI Panel
   metaAiTitle: string;
@@ -257,6 +258,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     dismiss: 'Dismiss',
     quotaSaver: 'Free Quota Saver Mode Active:',
     quotaSaverDesc: 'Daily Firestore read/write limit reached. Your local contacts, rooms, and cached messages remain accessible offline.',
+    retrySync: 'Retry Sync',
 
     metaAiTitle: 'Meta AI',
     metaAiBadge: 'Info Search',
@@ -384,6 +386,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     dismiss: 'Funga',
     quotaSaver: 'Uburyo bwo Kuzigama Quota:',
     quotaSaverDesc: 'Umubare wa buri munsi wa Firestore wagezweho. Inshuti zawe n’ubutumwa bubitse birakomeza kugaragara.',
+    retrySync: 'Ongera ugerageze',
 
     metaAiTitle: 'Meta AI',
     metaAiBadge: 'Shaka Amakuru',
@@ -511,6 +514,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     dismiss: 'Funga',
     quotaSaver: 'Hali ya Kuokoa Quota:',
     quotaSaverDesc: 'Kikomo cha Firestore cha kila siku kimefikiwa. Anwani na ujumbe wako uliohifadhiwa unaendelea kupatikana.',
+    retrySync: 'Jaribu Tena',
 
     metaAiTitle: 'Meta AI',
     metaAiBadge: 'Tafuta Taarifa',
@@ -638,6 +642,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     dismiss: 'Fermer',
     quotaSaver: 'Mode Économie de Quota Actif :',
     quotaSaverDesc: 'Limite quotidienne Firestore atteinte. Vos contacts et messages en cache restent disponibles hors ligne.',
+    retrySync: 'Réessayer',
 
     metaAiTitle: 'Meta AI',
     metaAiBadge: 'Recherche Info',

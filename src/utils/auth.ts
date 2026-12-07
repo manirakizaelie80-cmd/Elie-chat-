@@ -195,7 +195,7 @@ export async function registerWithEmailPassword(params: {
         name: fullName.trim(),
         username: normalizedUsername,
         email: trimmedEmail,
-        avatar: avatar || '/src/assets/images/avatar_elie_1790670827487.jpg',
+        avatar: avatar || '/images/avatar_elie_1790670827487.jpg',
         status: 'online',
         customStatus: '👋 New Elie Chat member',
         readReceiptsEnabled: true,
@@ -240,7 +240,7 @@ export async function registerWithEmailPassword(params: {
     name: fullName.trim(),
     username: normalizedUsername,
     email: trimmedEmail,
-    avatar: avatar || '/src/assets/images/avatar_elie_1790670827487.jpg',
+    avatar: avatar || '/images/avatar_elie_1790670827487.jpg',
     status: 'online',
     customStatus: '👋 New Elie Chat member',
     readReceiptsEnabled: true,
@@ -329,7 +329,7 @@ export async function loginWithEmailOrUsername(
       id: uid,
       name: cred.user.displayName || 'Elie Chat User',
       email: cred.user.email || '',
-      avatar: cred.user.photoURL || '/src/assets/images/avatar_elie_1790670827487.jpg',
+      avatar: cred.user.photoURL || '/images/avatar_elie_1790670827487.jpg',
       status: 'online',
       lastActive: Date.now(),
     };
@@ -404,6 +404,11 @@ export async function loginWithGoogle(): Promise<FirebaseUser | null> {
   } catch (error: any) {
     if (error.code === 'auth/popup-closed-by-user' || error.code === 'auth/cancelled-popup-request') {
       return null;
+    }
+    if (error.code === 'auth/unauthorized-domain' && typeof window !== 'undefined') {
+      throw new Error(
+        `Domain "${window.location.hostname}" is not yet authorized in Firebase Auth. Add it in Firebase Console > Authentication > Settings > Authorized domains, or sign in with Email/Password.`
+      );
     }
     console.error('Google Sign-In Error:', error);
     throw error;

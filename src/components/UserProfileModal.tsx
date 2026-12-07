@@ -56,10 +56,10 @@ interface UserProfileModalProps {
 }
 
 const PRESET_AVATARS = [
-  { id: 'elie', label: 'Elie (Founder)', url: '/src/assets/images/avatar_elie_1790670827487.jpg' },
-  { id: 'lead', label: 'Elena (Tech Lead)', url: '/src/assets/images/avatar_tech_lead_1790668646558.jpg' },
-  { id: 'designer', label: 'Marcus (Product Designer)', url: '/src/assets/images/avatar_designer_1790668663121.jpg' },
-  { id: 'dev', label: 'Kenji (Architect)', url: '/src/assets/images/avatar_developer_1790668686679.jpg' },
+  { id: 'elie', label: 'Elie (Founder)', url: '/images/avatar_elie_1790670827487.jpg' },
+  { id: 'lead', label: 'Elena (Tech Lead)', url: '/images/avatar_tech_lead_1790668646558.jpg' },
+  { id: 'designer', label: 'Marcus (Product Designer)', url: '/images/avatar_designer_1790668663121.jpg' },
+  { id: 'dev', label: 'Kenji (Architect)', url: '/images/avatar_developer_1790668686679.jpg' },
 ];
 
 const PRESET_LOCATIONS: UserLocation[] = [

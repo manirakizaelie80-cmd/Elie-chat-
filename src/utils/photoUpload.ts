@@ -2,7 +2,7 @@ import { ref, uploadBytes, uploadBytesResumable, getDownloadURL } from 'firebase
 import { doc, updateDoc } from 'firebase/firestore';
 import { storage, db } from '../firebase';
 
-export const DEFAULT_AVATAR = '/src/assets/images/avatar_elie_1790670827487.jpg';
+export const DEFAULT_AVATAR = '/images/avatar_elie_1790670827487.jpg';
 
 export interface ImageValidationResult {
   valid: boolean;

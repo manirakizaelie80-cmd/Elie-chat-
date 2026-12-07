@@ -137,7 +137,7 @@ const INITIAL_MESSAGES: Message[] = [
     isGroup: true,
     senderId: 'user-elie',
     senderName: 'Elie Manirakiza',
-    senderAvatar: '/src/assets/images/avatar_elie_1790670827487.jpg',
+    senderAvatar: '/images/avatar_elie_1790670827487.jpg',
     text: 'Muraho and welcome to Elie Chat! 🌍 We connect people living in different locations across the globe with persistent cloud messaging, crisp WebRTC voice calls, and multi-user video stages.',
     status: 'read',
     reactions: { '❤️': ['user-elie'], '🌍': ['user-elie'] },
@@ -150,7 +150,7 @@ const INITIAL_MESSAGES: Message[] = [
     isGroup: true,
     senderId: 'user-elena',
     senderName: 'Elena Rostova',
-    senderAvatar: '/src/assets/images/avatar_tech_lead_1790668646558.jpg',
+    senderAvatar: '/images/avatar_tech_lead_1790668646558.jpg',
     text: 'Greetings from Berlin, Germany! 🇩🇪 Direct WebRTC voice and video calls connect instantly with ultra low latency.',
     status: 'read',
     reactions: { '⚡': ['user-elie'] },
@@ -163,7 +163,7 @@ const INITIAL_MESSAGES: Message[] = [
     isGroup: true,
     senderId: 'user-marcus',
     senderName: 'Marcus Vance',
-    senderAvatar: '/src/assets/images/avatar_designer_1790668663121.jpg',
+    senderAvatar: '/images/avatar_designer_1790668663121.jpg',
     text: 'Good morning from New York, USA! 🇺🇸 Check out the World Map tab or test private 1-on-1 voice & video calling in a second window!',
     status: 'read',
     reactions: { '🚀': ['user-elie'] },
@@ -182,7 +182,7 @@ export default function App() {
         id: 'user-marcus',
         name: 'Marcus Vance',
         username: 'marcus_design',
-        avatar: '/src/assets/images/avatar_designer_1790668663121.jpg',
+        avatar: '/images/avatar_designer_1790668663121.jpg',
         status: 'online',
         customStatus: '🎨 Product Designer · New York, USA',
         readReceiptsEnabled: true,
@@ -201,7 +201,7 @@ export default function App() {
         id: 'user-elena',
         name: 'Elena Rostova',
         username: 'elena_lead',
-        avatar: '/src/assets/images/avatar_tech_lead_1790668646558.jpg',
+        avatar: '/images/avatar_tech_lead_1790668646558.jpg',
         status: 'online',
         customStatus: '⚡ Tech Lead · Berlin, Germany',
         readReceiptsEnabled: true,
@@ -220,7 +220,7 @@ export default function App() {
         id: 'user-kenji',
         name: 'Kenji Sato',
         username: 'kenji_tokyo',
-        avatar: '/src/assets/images/avatar_developer_1790668686679.jpg',
+        avatar: '/images/avatar_developer_1790668686679.jpg',
         status: 'online',
         customStatus: '🗼 Software Architect · Tokyo, Japan',
         readReceiptsEnabled: true,
@@ -240,7 +240,12 @@ export default function App() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (parsed.id) return parsed;
+        if (parsed.id) {
+          if (typeof parsed.avatar === 'string' && parsed.avatar.startsWith('/src/assets/images/')) {
+            parsed.avatar = parsed.avatar.replace('/src/assets/images/', '/images/');
+          }
+          return parsed;
+        }
       } catch (e) {
         // ignore
       }
@@ -251,7 +256,7 @@ export default function App() {
       id: 'user-elie',
       name: 'Elie Manirakiza',
       username: 'elie_founder',
-      avatar: '/src/assets/images/avatar_elie_1790670827487.jpg',
+      avatar: '/images/avatar_elie_1790670827487.jpg',
       status: 'online',
       customStatus: '🌍 Founder & Host · Kigali, Rwanda',
       readReceiptsEnabled: true,

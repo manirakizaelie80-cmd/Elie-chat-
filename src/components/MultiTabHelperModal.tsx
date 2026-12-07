@@ -110,7 +110,7 @@ export const MultiTabHelperModal: React.FC<MultiTabHelperModalProps> = ({
                 title="Open in new window"
               >
                 <img
-                  src="/src/assets/images/avatar_tech_lead_1790668646558.jpg"
+                  src="/images/avatar_tech_lead_1790668646558.jpg"
                   alt="Elena"
                   className="w-8 h-8 rounded-full object-cover shrink-0"
                 />
@@ -158,7 +158,7 @@ export const MultiTabHelperModal: React.FC<MultiTabHelperModalProps> = ({
                 title="Open in new window"
               >
                 <img
-                  src="/src/assets/images/avatar_designer_1790668663121.jpg"
+                  src="/images/avatar_designer_1790668663121.jpg"
                   alt="Marcus"
                   className="w-8 h-8 rounded-full object-cover shrink-0"
                 />
@@ -206,7 +206,7 @@ export const MultiTabHelperModal: React.FC<MultiTabHelperModalProps> = ({
                 title="Open in new window"
               >
                 <img
-                  src="/src/assets/images/avatar_developer_1790668686679.jpg"
+                  src="/images/avatar_developer_1790668686679.jpg"
                   alt="Kenji"
                   className="w-8 h-8 rounded-full object-cover shrink-0"
                 />
@@ -254,7 +254,7 @@ export const MultiTabHelperModal: React.FC<MultiTabHelperModalProps> = ({
                 title="Open in new window"
               >
                 <img
-                  src="/src/assets/images/avatar_elie_1790670827487.jpg"
+                  src="/images/avatar_elie_1790670827487.jpg"
                   alt="Elie"
                   className="w-8 h-8 rounded-full object-cover shrink-0"
                 />

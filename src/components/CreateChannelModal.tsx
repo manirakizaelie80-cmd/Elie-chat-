@@ -297,7 +297,7 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
                     >
                       <div className="flex items-center gap-2 truncate">
                         <img
-                          src={user.avatar || '/src/assets/images/avatar_elie_1790670827487.jpg'}
+                          src={user.avatar || '/images/avatar_elie_1790670827487.jpg'}
                           alt={user.name}
                           className="w-6 h-6 rounded-full object-cover shrink-0"
                         />

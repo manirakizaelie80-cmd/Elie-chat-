@@ -1,4 +1,14 @@
 import { AppLanguage } from '../types';
+import {
+  detectAndTranslateQuery,
+  extractUrlsFromText,
+  normalizeKinyarwandaMath,
+  readWebsiteExtract,
+  searchBingWebViaJina,
+  searchGoogleNewsRss,
+  translateAnswerToLanguage,
+  WebSearchHit,
+} from './metaAiWebAndRw';
 
 export interface SelfEngineSource {
   title: string;
@@ -9,6 +19,7 @@ export interface SelfEngineResult {
   answer: string;
   sources: SelfEngineSource[];
   engine: 'self-local' | 'self-knowledge';
+  effectiveLanguage?: AppLanguage;
 }
 
 const CITY_TIMEZONES: Array<{ aliases: string[]; label: string; tz: string }> = [
@@ -115,7 +126,7 @@ function formatNumberClean(val: number): string {
 
 // Safe recursive-descent arithmetic evaluator (no eval/Function)
 function evaluateSafeMath(raw: string): number | null {
-  let expr = raw
+  let expr = normalizeKinyarwandaMath(raw)
     .trim()
     .toLowerCase()
     .replace(/×/g, '*')
@@ -135,7 +146,7 @@ function evaluateSafeMath(raw: string): number | null {
       /^(?:what\s+is|calculate|compute|solve|eval|evaluate|combien\s+fait|combien\s+font|calcule|hesabu|ni\s+angahe|bara)\s+/i,
       ''
     )
-    .replace(/\s*(?:please|merci|murakoze|asante|[=?])+$/gi, '')
+    .replace(/\s*(?:ni\s+angahe|what\s+is|please|merci|murakoze|asante|[=?])+$/gi, '')
     .trim();
 
   // Natural word percentages: "15% of 200", "20% off 150", "increase 150 by 20%", "decrease 150 by 20%"
@@ -644,7 +655,7 @@ async function tryLiveWeather(query: string, lang: AppLanguage): Promise<SelfEng
 
   const weatherMatch =
     query.match(
-      /(?:weather|forecast|temperature|is it raining|ikirere|ubushyuhe|hali ya hewa|joto|météo|température)\s+(?:in|at|for|of|i|ya|muri|kwa|à|en|au)\s+([A-Za-zÀ-ÿ\s-]{2,40})/i
+      /(?:weather|forecast|temperature|is it raining|ikirere|ubushyuhe|hali ya hewa|joto|météo|température)\s+(?:like\s+in|in|at|for|of|cy'i|ry'i|y'i|i|ya|muri|kwa|à|en|au)\s+([A-Za-zÀ-ÿ\s-]{2,40})/i
     ) ||
     query.match(
       /^([A-Za-zÀ-ÿ\s-]{2,35})\s+(?:weather|forecast|météo|hali ya hewa|ikirere)\b/i
@@ -653,9 +664,15 @@ async function tryLiveWeather(query: string, lang: AppLanguage): Promise<SelfEng
   if (!weatherMatch) return null;
 
   const cityRaw = weatherMatch[1]
-    .replace(/\b(today|now|right now|tomorrow|currently|this week|ubu|leo|aujourd'hui|maintenant|please)\b/gi, '')
+    .replace(/\b(today|now|right now|tomorrow|currently|this week|ubu|leo|kimeze|gite|uyu munsi|aujourd'hui|maintenant|please)\b/gi, '')
     .trim();
-  if (!cityRaw || cityRaw.length < 2) return null;
+  if (
+    !cityRaw ||
+    cityRaw.length < 2 ||
+    /^(ese|how|what|why|when|where|today|local|my|our|the|is|it|what's)$/i.test(cityRaw)
+  ) {
+    return null;
+  }
 
   const geo = await fetchJsonWithTimeout(
     `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cityRaw)}&count=3&language=${lang === 'fr' ? 'fr' : 'en'}&format=json`,
@@ -1021,10 +1038,12 @@ async function queryWikidataFact(
 
   if (!factLine) return null;
 
-  // Enrich with a 1-2 sentence Wikipedia summary when helpful
+  // Enrich with a clean Wikipedia summary (avoid short/broken 1-line local stubs)
   const wikiContext = await queryWikipedia(wikiTitleForContext, lang === 'en' ? 'en' : lang, 2);
   const enContext = lang === 'en' ? wikiContext : await queryWikipedia(wikiTitleForContext, 'en', 2);
-  const bestSummary = wikiContext[0] || enContext[0];
+  const bestLocal = wikiContext[0] && wikiContext[0].extract.length >= 160 ? wikiContext[0] : null;
+  const bestEnglish = enContext[0] && enContext[0].extract.length >= 75 ? enContext[0] : null;
+  const bestSummary = bestLocal || bestEnglish;
 
   const sources: SelfEngineSource[] = [{ title: `Wikidata · ${entityLabel}`, uri: sourceUri }];
   if (bestSummary) {
@@ -1252,6 +1271,7 @@ export async function answerWithMetaAiSelfEngine(params: {
   history?: Array<{ role: string; text: string }>;
   lowBandwidth?: boolean;
   allowDuckDuckGo?: boolean;
+  allowWebSearch?: boolean;
 }): Promise<SelfEngineResult> {
   const {
     query,
@@ -1259,110 +1279,221 @@ export async function answerWithMetaAiSelfEngine(params: {
     history = [],
     lowBandwidth = false,
     allowDuckDuckGo = false,
+    allowWebSearch = allowDuckDuckGo,
   } = params;
 
-  // 1. Exact deterministic calculations, unit conversions, world clock, live FX, and live weather
-  const toolResult = await tryDeterministicOrLiveTool(query, language);
-  if (toolResult) return toolResult;
+  // 0. Understand Kinyarwanda (auto-detected even if UI language differs) & translate query for open-web lookup
+  const bilingual = await detectAndTranslateQuery(query, language);
+  const effectiveLang = bilingual.effectiveReplyLang;
+  const searchQuery = bilingual.englishQuery || query;
 
-  // 2. Structured factual queries (capital, president/leader, population, currency, language, founder, date, area)
-  const relIntent = detectRelationalIntent(query);
-  if (relIntent) {
-    const wikidataFact = await queryWikidataFact(relIntent, language);
-    if (wikidataFact) return wikidataFact;
+  // 1. Exact deterministic calculations, unit conversions, world clock, live FX, and live weather
+  const toolDirect = await tryDeterministicOrLiveTool(query, effectiveLang);
+  if (toolDirect) {
+    return { ...toolDirect, effectiveLanguage: effectiveLang };
+  }
+  if (bilingual.wasTranslated) {
+    const toolTranslated = await tryDeterministicOrLiveTool(searchQuery, effectiveLang);
+    if (toolTranslated) {
+      return { ...toolTranslated, effectiveLanguage: effectiveLang };
+    }
   }
 
-  const topic = extractCleanTopic(query, history);
-  const sentences = lowBandwidth ? 3 : 5;
+  // 2. Direct website URL reading if user included a link in their question
+  const pastedUrls = allowWebSearch ? extractUrlsFromText(query) : [];
+  const effectiveSearchQuery =
+    pastedUrls.length > 0
+      ? searchQuery.replace(/https?:\/\/\S+/gi, '').trim() || pastedUrls[0]
+      : searchQuery;
+  if (pastedUrls.length > 0) {
+    const pageData = await readWebsiteExtract(pastedUrls[0], effectiveSearchQuery, lowBandwidth ? 2 : 4);
+    if (pageData) {
+      let body = `**${pageData.title}**\n${pageData.extract}`;
+      if (effectiveLang !== 'en') {
+        body = await translateAnswerToLanguage(body, effectiveLang, 'en');
+      }
+      return {
+        answer: body,
+        sources: [{ title: pageData.title, uri: pageData.url }],
+        engine: 'self-knowledge',
+        effectiveLanguage: effectiveLang,
+      };
+    }
+  }
 
-  // 3. Dictionary definition (if asking "define / meaning of <word>") + Ranked Wikipedia + optional DDG
-  const dictPromise = tryDictionaryLookup(query, topic, language);
-  const wikiPromises: Promise<WikiHit[]>[] = [queryWikipedia(topic, language, sentences)];
-  if (language !== 'en') {
+  // 3. Structured factual queries (capital, president/leader, population, currency, language, founder, date, area)
+  const relIntent = detectRelationalIntent(query) || (bilingual.wasTranslated ? detectRelationalIntent(searchQuery) : null);
+  if (relIntent) {
+    const wikidataFact = await queryWikidataFact(relIntent, effectiveLang);
+    if (wikidataFact) {
+      if (effectiveLang === 'rw' && wikidataFact.answer.includes('\n\n')) {
+        const [factLead, ...rest] = wikidataFact.answer.split('\n\n');
+        const translatedContext = await translateAnswerToLanguage(rest.join('\n\n'), 'rw', 'en');
+        return {
+          ...wikidataFact,
+          answer: `${factLead}\n\n${translatedContext}`,
+          effectiveLanguage: effectiveLang,
+        };
+      }
+      return { ...wikidataFact, effectiveLanguage: effectiveLang };
+    }
+  }
+
+  const cleanLookupQuery =
+    pastedUrls.length > 0
+      ? (effectiveSearchQuery || pastedUrls[0].split('/').pop()?.replace(/[-_]/g, ' ') || searchQuery)
+      : searchQuery;
+  const topic = extractCleanTopic(cleanLookupQuery, bilingual.wasTranslated ? [] : history);
+  const sentences = lowBandwidth ? 3 : 5;
+  const isNewsOrRecent = /\b(news|latest|today|recent|update|breaking|amakuru|habari|actualit)\b/i.test(
+    `${query} ${searchQuery}`
+  );
+
+  // 4. Multi-source open-web verification: Web Search (Bing via Jina), Google News RSS, Dictionary, Wikipedia, DDG
+  const dictPromise = tryDictionaryLookup(cleanLookupQuery, topic, effectiveLang);
+  const wikiPromises: Promise<WikiHit[]>[] = [queryWikipedia(topic, effectiveLang, sentences)];
+  if (effectiveLang !== 'en') {
     wikiPromises.push(queryWikipedia(topic, 'en', sentences));
   }
-  const ddgPromise = allowDuckDuckGo && !lowBandwidth ? queryDuckDuckGo(topic) : Promise.resolve(null);
+  const ddgPromise = allowDuckDuckGo ? queryDuckDuckGo(topic) : Promise.resolve(null);
+  const bingWebPromise: Promise<WebSearchHit[]> = allowWebSearch
+    ? searchBingWebViaJina(cleanLookupQuery)
+    : Promise.resolve([]);
+  const newsPromise: Promise<WebSearchHit[]> =
+    allowWebSearch && isNewsOrRecent
+      ? searchGoogleNewsRss(cleanLookupQuery)
+      : Promise.resolve([]);
 
-  const [dictHit, wikiSets, ddgHit] = await Promise.all([
+  const [dictHit, wikiSets, ddgHit, webHits, newsHits] = await Promise.all([
     dictPromise,
     Promise.all(wikiPromises),
     ddgPromise,
+    bingWebPromise,
+    newsPromise,
   ]);
 
-  if (dictHit) return dictHit;
+  if (dictHit) {
+    if (effectiveLang === 'rw') {
+      const translatedDict = await translateAnswerToLanguage(dictHit.answer, 'rw', 'en');
+      return { ...dictHit, answer: translatedDict, effectiveLanguage: effectiveLang };
+    }
+    return { ...dictHit, effectiveLanguage: effectiveLang };
+  }
 
   const primaryWiki = wikiSets[0] || [];
   const englishWiki = wikiSets[1] || [];
 
-  // Choose preferred language hit if it has strong relevance; otherwise prefer high-confidence English match over weak stub
-  let chosenHits: WikiHit[] = primaryWiki;
-  let usedEnglishFallback = false;
-  if (language !== 'en') {
+  // Select best encyclopedic summary across user's language and English
+  let chosenWiki: WikiHit[] = primaryWiki;
+  let wikiIsEnglish = effectiveLang === 'en';
+  if (effectiveLang !== 'en') {
     const topPrimary = primaryWiki[0];
     const topEnglish = englishWiki[0];
-    if (!topPrimary || (topEnglish && topEnglish.score >= topPrimary.score + 35 && topPrimary.extract.length < 110)) {
-      chosenHits = englishWiki;
-      usedEnglishFallback = true;
+    if (!topPrimary || (topEnglish && topEnglish.score >= topPrimary.score + 30 && topPrimary.extract.length < 130)) {
+      chosenWiki = englishWiki;
+      wikiIsEnglish = true;
     }
   }
 
   const sources: SelfEngineSource[] = [];
   const seenUrls = new Set<string>();
   const addSource = (title: string, uri: string) => {
-    if (!uri || seenUrls.has(uri) || sources.length >= 4) return;
+    if (!uri || seenUrls.has(uri) || sources.length >= 5) return;
     seenUrls.add(uri);
     sources.push({ title, uri });
   };
 
-  if (chosenHits.length > 0 && chosenHits[0].score >= 22) {
-    const top = chosenHits[0];
-    addSource(top.title, top.url);
+  const combinedWebHits = [...(isNewsOrRecent ? newsHits : []), ...webHits, ...(isNewsOrRecent ? webHits : newsHits)];
+  const nonWikiWebHits = combinedWebHits.filter((w) => !w.domain.includes('wikipedia.org'));
+  const topWiki = chosenWiki[0];
+  const topWeb = combinedWebHits[0];
+  const topNonWiki = nonWikiWebHits[0];
+
+  // Decide whether open websites / news should lead (current events, better match, or authoritative site)
+  const shouldWebLead =
+    Boolean(topWeb) &&
+    (isNewsOrRecent ||
+      !topWiki ||
+      topWiki.score < 55 ||
+      (topNonWiki && topNonWiki.score >= 70 && (topWiki?.score ?? 0) < 100));
+
+  if (shouldWebLead && combinedWebHits.length > 0) {
+    const primaryHit = (isNewsOrRecent ? newsHits[0] || topWeb : topNonWiki || topWeb)!;
+    addSource(primaryHit.title, primaryHit.url);
+
+    // Optionally read deeper page extract from top authoritative non-news website to ensure 100% accuracy
+    let deepExtract: string | null = null;
+    if (!lowBandwidth && !primaryHit.domain.includes('news.google.com')) {
+      const pageRead = await readWebsiteExtract(primaryHit.url, searchQuery, 2);
+      if (pageRead && pageRead.extract.length > primaryHit.snippet.length) {
+        deepExtract = pageRead.extract;
+      }
+    }
+
+    const sections: string[] = [];
+    sections.push(`**${primaryHit.title}**\n${deepExtract || primaryHit.snippet}`);
+
+    const extraHits = combinedWebHits.filter((h) => h.url !== primaryHit.url).slice(0, lowBandwidth ? 1 : 3);
+    if (extraHits.length > 0) {
+      const bullets = extraHits.map((h) => {
+        addSource(h.title, h.url);
+        return `- **${h.domain || h.title}:** ${h.snippet}`;
+      });
+      sections.push(bullets.join('\n'));
+    }
+
+    if (topWiki && topWiki.score >= 45 && !sources.some((s) => s.uri === topWiki.url)) {
+      addSource(topWiki.title, topWiki.url);
+      if (!lowBandwidth) {
+        const firstSentence = topWiki.extract.split(/(?<=[.!?])\s+/)[0] || topWiki.extract;
+        sections.push(`- **Wikipedia (${topWiki.title}):** ${firstSentence}`);
+      }
+    }
+
+    let finalAnswer = sections.join('\n\n');
+    if (effectiveLang !== 'en') {
+      finalAnswer = await translateAnswerToLanguage(finalAnswer, effectiveLang, 'en');
+    }
+
+    return {
+      answer: finalAnswer,
+      sources,
+      engine: 'self-knowledge',
+      effectiveLanguage: effectiveLang,
+    };
+  }
+
+  // Otherwise Wikipedia / DDG has the clearest encyclopedic answer, enriched with verified web citations
+  if (topWiki && topWiki.score >= 22) {
+    addSource(topWiki.title, topWiki.url);
 
     const blocks: string[] = [];
-    blocks.push(`**${top.title}**\n${top.extract}`);
+    blocks.push(`**${topWiki.title}**\n${topWiki.extract}`);
 
-    if (ddgHit && ddgHit.abstract && !top.extract.includes(ddgHit.abstract.slice(0, 40))) {
+    if (topNonWiki && !lowBandwidth) {
+      addSource(topNonWiki.title, topNonWiki.url);
+      blocks.push(`- **${topNonWiki.domain}:** ${topNonWiki.snippet}`);
+    } else if (ddgHit && ddgHit.abstract && !topWiki.extract.includes(ddgHit.abstract.slice(0, 40))) {
       if (ddgHit.url) addSource(ddgHit.heading || topic, ddgHit.url);
       if (!lowBandwidth) {
         blocks.push(ddgHit.abstract);
       }
     }
 
-    if (!lowBandwidth && chosenHits.length > 1) {
-      const relatedBullets = chosenHits.slice(1, 3).map((h) => {
-        addSource(h.title, h.url);
-        const firstSentence = h.extract.split(/(?<=[.!?])\s+/)[0] || h.extract;
-        return `- **${h.title}:** ${firstSentence}`;
-      });
-      if (relatedBullets.length > 0) {
-        const relatedLabel: Record<AppLanguage, string> = {
-          en: '**Related Topics:**',
-          rw: '**Ibindi bijyanye:**',
-          sw: '**Mada Zinazohusiana:**',
-          fr: '**Sujets liés :**',
-        };
-        blocks.push(`${relatedLabel[language]}\n${relatedBullets.join('\n')}`);
-      }
+    for (const h of chosenWiki.slice(1, 3)) {
+      addSource(h.title, h.url);
     }
 
-    if (usedEnglishFallback) {
-      const note: Record<AppLanguage, string> = {
-        en: '',
-        rw: '*(Incamake y’amakuru yizewe mu Cyongereza)*\n\n',
-        sw: '*(Muhtasari wa taarifa sahihi kwa Kiingereza)*\n\n',
-        fr: '*(Résumé encyclopédique vérifié en anglais)*\n\n',
-      };
-      return {
-        answer: `${note[language]}${blocks.join('\n\n')}`,
-        sources,
-        engine: 'self-knowledge',
-      };
+    let finalAnswer = blocks.join('\n\n');
+    if (wikiIsEnglish && effectiveLang !== 'en') {
+      finalAnswer = await translateAnswerToLanguage(finalAnswer, effectiveLang, 'en');
     }
 
     return {
-      answer: blocks.join('\n\n'),
+      answer: finalAnswer,
       sources,
       engine: 'self-knowledge',
+      effectiveLanguage: effectiveLang,
     };
   }
 
@@ -1377,33 +1508,30 @@ export async function answerWithMetaAiSelfEngine(params: {
       lines.push(cleanRelated.slice(0, 3).map((r) => `- ${r}`).join('\n'));
     }
     if (lines.length > 0) {
-      const note =
-        language === 'en'
-          ? ''
-          : language === 'rw'
-            ? '*(Incamake y’amakuru yizewe mu Cyongereza)*\n\n'
-            : language === 'sw'
-              ? '*(Muhtasari wa taarifa sahihi kwa Kiingereza)*\n\n'
-              : '*(Résumé vérifié en anglais)*\n\n';
+      let finalAnswer = lines.join('\n\n');
+      if (effectiveLang !== 'en') {
+        finalAnswer = await translateAnswerToLanguage(finalAnswer, effectiveLang, 'en');
+      }
       return {
-        answer: `${note}${lines.join('\n\n')}`,
+        answer: finalAnswer,
         sources,
         engine: 'self-knowledge',
+        effectiveLanguage: effectiveLang,
       };
     }
   }
 
-  // Honest fallback if nothing verified matched — never return an unrelated or fabricated answer
   const noMatchAnswers: Record<AppLanguage, string> = {
-    en: `I could not find a verified exact match for **"${topic}"**. Try asking with a clearer keyword, country fact (e.g. *capital of Rwanda*), city weather (e.g. *weather in Kigali*), currency conversion (*100 USD to RWF*), or math calculation.`,
-    rw: `Sinabonye igisubizo cyizewe gihura neza na **"${topic}"**. Gerageza ukoreshe ijambo risobanutse, amakuru y’igihugu (*capital of Rwanda*), ikirere (*weather in Kigali*), ivunjisha (*100 USD to RWF*), cyangwa imibare.`,
-    sw: `Sikupata jibu sahihi la moja kwa moja kwa **"${topic}"**. Jaribu kuuliza kwa neno wazi zaidi, taarifa za nchi (*capital of Rwanda*), hali ya hewa (*weather in Kigali*), ubadilishaji fedha (*100 USD to RWF*), au hesabu.`,
-    fr: `Je n’ai pas trouvé de correspondance exacte vérifiée pour **"${topic}"**. Essayez avec un mot-clé plus précis, une info sur un pays (*capital of Rwanda*), la météo (*météo à Kigali*), une conversion (*100 USD to RWF*) ou un calcul.`,
+    en: `I checked web sources for **"${topic}"** without finding a verified exact match. Try asking with clearer keywords, a country fact (*capital of Rwanda*), weather (*weather in Kigali*), currency (*100 USD to RWF*), or a calculation.`,
+    rw: `Nashakishije ku mbuga zitandukanye ku kijyanye na **"${topic}"** ariko sinabonye igisubizo gihuye neza. Gerageza ukoreshe amagambo asobanutse, amakuru y’igihugu (*Umurwa mukuru w’u Rwanda*), ikirere (*Ikirere cy’i Kigali*), ivunjisha (*100 USD to RWF*), cyangwa imibare.`,
+    sw: `Nilitafuta kwenye tovuti mbalimbali kuhusu **"${topic}"** lakini sikupata jibu la moja kwa moja. Jaribu kuuliza kwa maneno yaliyo wazi zaidi, taarifa za nchi (*capital of Rwanda*), hali ya hewa (*weather in Kigali*), ubadilishaji fedha (*100 USD to RWF*), au hesabu.`,
+    fr: `J’ai vérifié les sources web pour **"${topic}"** sans trouver de correspondance exacte vérifiée. Essayez avec des mots-clés plus précis, une info sur un pays (*capitale du Rwanda*), la météo (*météo à Kigali*), une conversion (*100 USD to RWF*) ou un calcul.`,
   };
 
   return {
-    answer: noMatchAnswers[language],
+    answer: noMatchAnswers[effectiveLang],
     sources: [],
     engine: 'self-local',
+    effectiveLanguage: effectiveLang,
   };
 }

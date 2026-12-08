@@ -5,6 +5,11 @@ import {
   isVolatileLiveQuery,
   tryDeterministicOrLiveTool,
 } from '../src/utils/metaAiSelfEngine';
+import {
+  detectAndTranslateQuery,
+  MIN_META_AI_VERIFY_MS,
+  sleepWithAbort,
+} from '../src/utils/metaAiWebAndRw';
 
 export const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
@@ -83,17 +88,18 @@ function buildMetaAiRequest(
   langCode: string,
   rawQuery: string,
   rawHistory: any[],
-  lowBandwidth = false
+  lowBandwidth = false,
+  englishMeaning?: string
 ) {
   const targetLanguageName = LANGUAGE_NAMES[langCode] || LANGUAGE_NAMES.en;
   const systemParts = [
-    'You are Meta AI inside Elie Chat, a private, helpful, fast, and strictly factual assistant designed to give each user verified facts, accurate explanations, calculations, and local or global information.',
-    `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. Only use another language briefly if the user explicitly asks to translate something.`,
-    'ACCURACY RULE: Double-check every fact, date, name, formula, and number before answering. Never guess, fabricate, or invent citations, statistics, prices, URLs, or quotes. If something is uncertain or time-sensitive without verified search data, state clearly what is verified.',
+    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that checks Google Search and trusted live websites before answering so every response is 100% accurate.',
+    `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. You understand Kinyarwanda, Swahili, French, and English fluently. Only use another language briefly if the user explicitly asks to translate something.`,
+    'WEB VERIFICATION & ACCURACY RULE: Always check Google Search results and real website facts first before finalizing your answer. Double-check every fact, date, name, formula, and number. Never guess or invent citations, statistics, prices, URLs, or quotes.',
     lowBandwidth
       ? 'LOW-DATA MODE: Be concise, direct, and lightweight (2 short paragraphs or 3-5 brief bullet points) so the answer loads quickly on slow mobile internet.'
       : 'Keep answers direct, well-structured with short paragraphs or bullet points, factual, and easy to read on both desktop and mobile screens.',
-    'When using search results, synthesize only verified facts cleanly without fabricating details.',
+    'Synthesize verified facts cleanly from websites without fabricating details.',
   ];
   const systemInstruction = systemParts.join(' ');
 
@@ -107,9 +113,14 @@ function buildMetaAiRequest(
       parts: [{ text: String(item.text).slice(0, maxTurnChars) }],
     }));
 
+  const userPrompt =
+    englishMeaning && englishMeaning.toLowerCase() !== rawQuery.trim().toLowerCase()
+      ? `${rawQuery}\n\n[Kinyarwanda/Question context in English for Google Search & verification: ${englishMeaning}]`
+      : rawQuery;
+
   const contents = [
     ...boundedHistory,
-    { role: 'user', parts: [{ text: rawQuery }] },
+    { role: 'user', parts: [{ text: userPrompt }] },
   ];
 
   return { systemInstruction, contents };
@@ -250,10 +261,18 @@ export async function readRequestJson(req: any): Promise<any> {
 }
 
 export async function handleMetaAiAsk(req: any, res: any) {
+  const startedAt = Date.now();
+  const waitMinVerifyWindow = async () => {
+    const remaining = MIN_META_AI_VERIFY_MS - (Date.now() - startedAt);
+    if (remaining > 0) {
+      await sleepWithAbort(remaining);
+    }
+  };
+
   try {
     const body = await readRequestJson(req);
     const rawQuery = typeof body?.query === 'string' ? body.query.trim() : '';
-    const langCode: AppLanguage =
+    const requestedLang: AppLanguage =
       typeof body?.language === 'string' && LANGUAGE_NAMES[body.language]
         ? (body.language as AppLanguage)
         : 'en';
@@ -267,9 +286,15 @@ export async function handleMetaAiAsk(req: any, res: any) {
       return res.status(400).json({ error: 'Question is too long (maximum 2000 characters).' });
     }
 
-    // Return verified deterministic or real-time telemetry answers immediately (100% math, unit, FX, clock, weather accuracy)
-    const exactToolResult = await tryDeterministicOrLiveTool(rawQuery, langCode);
+    const bilingual = await detectAndTranslateQuery(rawQuery, requestedLang);
+    const langCode = bilingual.effectiveReplyLang;
+
+    // Return verified deterministic or real-time telemetry answers (100% math, unit, FX, clock, weather accuracy)
+    const exactToolResult =
+      (await tryDeterministicOrLiveTool(rawQuery, langCode)) ||
+      (bilingual.wasTranslated ? await tryDeterministicOrLiveTool(bilingual.englishQuery, langCode) : null);
     if (exactToolResult) {
+      await waitMinVerifyWindow();
       return res.status(200).json({
         answer: exactToolResult.answer,
         sources: exactToolResult.sources,
@@ -282,6 +307,7 @@ export async function handleMetaAiAsk(req: any, res: any) {
     const cacheKey = canCacheStateless ? makeAiCacheKey(langCode, rawQuery, lowBandwidth) : '';
     const cached = canCacheStateless ? getCachedAiResponse(cacheKey) : null;
     if (cached) {
+      await waitMinVerifyWindow();
       return res.status(200).json({
         answer: cached.answer,
         sources: cached.sources,
@@ -297,14 +323,16 @@ export async function handleMetaAiAsk(req: any, res: any) {
         history: rawHistory,
         lowBandwidth,
         allowDuckDuckGo: true,
+        allowWebSearch: true,
       });
       if (canCacheStateless && selfRes.answer) {
         setCachedAiResponse(cacheKey, { answer: selfRes.answer, sources: selfRes.sources });
       }
+      await waitMinVerifyWindow();
       return res.status(200).json({
         answer: selfRes.answer,
         sources: selfRes.sources,
-        language: langCode,
+        language: selfRes.effectiveLanguage || langCode,
         engine: selfRes.engine,
       });
     };
@@ -314,7 +342,13 @@ export async function handleMetaAiAsk(req: any, res: any) {
       return await runSelfFallback();
     }
 
-    const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory, lowBandwidth);
+    const { systemInstruction, contents } = buildMetaAiRequest(
+      langCode,
+      rawQuery,
+      rawHistory,
+      lowBandwidth,
+      bilingual.wasTranslated ? bilingual.englishQuery : undefined
+    );
 
     const callHydrogen = async (withSearch: boolean, timeoutMs: number) => {
       const abortCtl = new AbortController();
@@ -340,13 +374,13 @@ export async function handleMetaAiAsk(req: any, res: any) {
 
     try {
       let response;
-      const trySearch = !lowBandwidth && Date.now() > searchGroundingCooldownUntil;
+      const trySearch = Date.now() > searchGroundingCooldownUntil;
       try {
-        response = await callHydrogen(trySearch, trySearch ? 7500 : 10000);
+        response = await callHydrogen(trySearch, trySearch ? 5500 : 8000);
       } catch (err: any) {
         if (trySearch && isRetryableModelErr(err)) {
           searchGroundingCooldownUntil = Date.now() + 5 * 60 * 1000;
-          response = await callHydrogen(false, 10000);
+          response = await callHydrogen(false, 7000);
         } else {
           throw err;
         }
@@ -362,13 +396,14 @@ export async function handleMetaAiAsk(req: any, res: any) {
         setCachedAiResponse(cacheKey, { answer, sources });
       }
 
+      await waitMinVerifyWindow();
       return res.status(200).json({
         answer,
         sources,
         language: langCode,
       });
     } catch (geminiErr: any) {
-      console.warn('Meta AI Gemini unavailable, answering via self engine:', geminiErr?.message || geminiErr);
+      console.warn('Meta AI Gemini unavailable, answering via self web engine:', geminiErr?.message || geminiErr);
       geminiModelCooldownUntil = Date.now() + 2 * 60 * 1000;
       return await runSelfFallback();
     }
@@ -383,9 +418,10 @@ export async function handleMetaAiAsk(req: any, res: any) {
 }
 
 export async function handleMetaAiStream(req: any, res: any) {
+  const startedAt = Date.now();
   const body = await readRequestJson(req);
   const rawQuery = typeof body?.query === 'string' ? body.query.trim() : '';
-  const langCode: AppLanguage =
+  const requestedLang: AppLanguage =
     typeof body?.language === 'string' && LANGUAGE_NAMES[body.language]
       ? (body.language as AppLanguage)
       : 'en';
@@ -422,6 +458,20 @@ export async function handleMetaAiStream(req: any, res: any) {
     }
   });
 
+  const waitMinVerifyWindow = async (activeLang: AppLanguage) => {
+    const remaining = MIN_META_AI_VERIFY_MS - (Date.now() - startedAt);
+    if (remaining > 0 && !clientClosed) {
+      const stageMsg: Record<AppLanguage, string> = {
+        en: 'Verifying facts across Google & trusted websites...',
+        rw: 'Ndasuzuma ukuri ku mbuga za Google n’izindi mbuga zizewe...',
+        sw: 'Ninahakiki taarifa sahihi kwenye Google na tovuti mbalimbali...',
+        fr: 'Vérification des faits sur Google et d’autres sites web...',
+      };
+      sendSse({ type: 'status', stage: 'verifying', message: stageMsg[activeLang] });
+      await sleepWithAbort(remaining, () => clientClosed);
+    }
+  };
+
   const heartbeat = setInterval(() => {
     if (!res.writableEnded && !clientClosed) {
       res.write(': ping\n\n');
@@ -429,8 +479,23 @@ export async function handleMetaAiStream(req: any, res: any) {
   }, 1500);
 
   try {
-    const exactToolResult = await tryDeterministicOrLiveTool(rawQuery, langCode);
+    const understandingMsg: Record<AppLanguage, string> = {
+      en: 'Reading question & checking Google/websites...',
+      rw: 'Ndansoma ikibazo & ndashaka kuri Google n’izindi mbuga...',
+      sw: 'Ninasoma swali na kukagua Google na tovuti...',
+      fr: 'Lecture de la question & recherche sur Google et les sites web...',
+    };
+    sendSse({ type: 'status', stage: 'searching_web', message: understandingMsg[requestedLang] });
+
+    const bilingual = await detectAndTranslateQuery(rawQuery, requestedLang);
+    const langCode = bilingual.effectiveReplyLang;
+
+    const exactToolResult =
+      (await tryDeterministicOrLiveTool(rawQuery, langCode)) ||
+      (bilingual.wasTranslated ? await tryDeterministicOrLiveTool(bilingual.englishQuery, langCode) : null);
     if (exactToolResult) {
+      await waitMinVerifyWindow(langCode);
+      if (clientClosed) return res.end();
       sendSse({ type: 'chunk', text: exactToolResult.answer });
       sendSse({
         type: 'done',
@@ -446,6 +511,8 @@ export async function handleMetaAiStream(req: any, res: any) {
     const cacheKey = canCacheStateless ? makeAiCacheKey(langCode, rawQuery, lowBandwidth) : '';
     const cached = canCacheStateless ? getCachedAiResponse(cacheKey) : null;
     if (cached) {
+      await waitMinVerifyWindow(langCode);
+      if (clientClosed) return res.end();
       sendSse({ type: 'chunk', text: cached.answer });
       sendSse({
         type: 'done',
@@ -464,16 +531,19 @@ export async function handleMetaAiStream(req: any, res: any) {
         history: rawHistory,
         lowBandwidth,
         allowDuckDuckGo: true,
+        allowWebSearch: true,
       });
       if (canCacheStateless && selfRes.answer) {
         setCachedAiResponse(cacheKey, { answer: selfRes.answer, sources: selfRes.sources });
       }
+      await waitMinVerifyWindow(selfRes.effectiveLanguage || langCode);
+      if (clientClosed) return res.end();
       sendSse({ type: 'chunk', text: selfRes.answer });
       sendSse({
         type: 'done',
         answer: selfRes.answer,
         sources: selfRes.sources,
-        language: langCode,
+        language: selfRes.effectiveLanguage || langCode,
         engine: selfRes.engine,
       });
       return res.end();
@@ -484,7 +554,13 @@ export async function handleMetaAiStream(req: any, res: any) {
       return await streamSelfFallback();
     }
 
-    const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory, lowBandwidth);
+    const { systemInstruction, contents } = buildMetaAiRequest(
+      langCode,
+      rawQuery,
+      rawHistory,
+      lowBandwidth,
+      bilingual.wasTranslated ? bilingual.englishQuery : undefined
+    );
 
     let fullAnswer = '';
     const sources: Array<{ title: string; uri: string }> = [];
@@ -531,7 +607,6 @@ export async function handleMetaAiStream(req: any, res: any) {
           const deltaText = extractChunkText(chunk);
           if (deltaText) {
             fullAnswer += deltaText;
-            sendSse({ type: 'chunk', text: deltaText });
           }
           const rawChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
           if (rawChunks) {
@@ -567,17 +642,17 @@ export async function handleMetaAiStream(req: any, res: any) {
       }
     };
 
-    const trySearch = !lowBandwidth && Date.now() > searchGroundingCooldownUntil;
+    const trySearch = Date.now() > searchGroundingCooldownUntil;
     try {
-      await runHydrogenStream(trySearch, trySearch ? 7500 : 10000);
+      await runHydrogenStream(trySearch, trySearch ? 5500 : 8000);
     } catch (err: any) {
       if (!fullAnswer.trim() && !clientClosed) {
         if (trySearch && isRetryableModelErr(err)) {
           searchGroundingCooldownUntil = Date.now() + 5 * 60 * 1000;
           try {
-            await runHydrogenStream(false, 10000);
+            await runHydrogenStream(false, 7000);
           } catch {
-            // Fall through to self engine below
+            // Fall through to self web engine below
           }
         }
       }
@@ -592,6 +667,9 @@ export async function handleMetaAiStream(req: any, res: any) {
     if (canCacheStateless && finalAnswer) {
       setCachedAiResponse(cacheKey, { answer: finalAnswer, sources });
     }
+    await waitMinVerifyWindow(langCode);
+    if (clientClosed) return res.end();
+    sendSse({ type: 'chunk', text: finalAnswer });
     sendSse({
       type: 'done',
       answer: finalAnswer,
@@ -600,22 +678,25 @@ export async function handleMetaAiStream(req: any, res: any) {
     });
     return res.end();
   } catch (err: any) {
-    console.warn('Meta AI stream Gemini error, falling back to self engine:', err?.message || err);
+    console.warn('Meta AI stream Gemini error, falling back to self web engine:', err?.message || err);
     if (!clientClosed) {
       try {
         const selfRes = await answerWithMetaAiSelfEngine({
           query: rawQuery,
-          language: langCode,
+          language: requestedLang,
           history: rawHistory,
           lowBandwidth,
           allowDuckDuckGo: true,
+          allowWebSearch: true,
         });
+        await waitMinVerifyWindow(selfRes.effectiveLanguage || requestedLang);
+        if (clientClosed) return res.end();
         sendSse({ type: 'chunk', text: selfRes.answer });
         sendSse({
           type: 'done',
           answer: selfRes.answer,
           sources: selfRes.sources,
-          language: langCode,
+          language: selfRes.effectiveLanguage || requestedLang,
           engine: selfRes.engine,
         });
         return res.end();

@@ -157,6 +157,7 @@ export interface TranslationStrings {
   metaAiInlineCardTitle: string;
   metaAiDismissCard: string;
   metaAiStreaming: string;
+  metaAiVerifyingWeb: string;
   metaAiPrivateBadge: string;
   metaAiSuggestions: string[];
 }
@@ -281,7 +282,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiTypingPrompt: 'Type a message or @meta <question>...',
     metaAiInlineCardTitle: 'Meta AI Answer',
     metaAiDismissCard: 'Close',
-    metaAiStreaming: 'Meta AI is answering...',
+    metaAiStreaming: 'Checking Google & websites...',
+    metaAiVerifyingWeb: 'Verifying facts across websites...',
     metaAiPrivateBadge: 'Private · Only you',
     metaAiSuggestions: [
       'Latest global tech & science news today',
@@ -410,7 +412,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiTypingPrompt: 'Andika ubutumwa cyangwa @meta <ikibazo>...',
     metaAiInlineCardTitle: 'Igisubizo cya Meta AI',
     metaAiDismissCard: 'Funga',
-    metaAiStreaming: 'Meta AI iri gusubiza...',
+    metaAiStreaming: 'Ndashaka kuri Google n’izindi mbuga...',
+    metaAiVerifyingWeb: 'Ndasuzuma ukuri ku mbuga zitandukanye...',
     metaAiPrivateBadge: 'Ibanga · Wowe wenyine',
     metaAiSuggestions: [
       'Amakuru mashya y’ikoranabuhanga ku isi uyu munsi',
@@ -539,7 +542,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiTypingPrompt: 'Andika ujumbe au @meta <swali>...',
     metaAiInlineCardTitle: 'Jibu la Meta AI',
     metaAiDismissCard: 'Funga',
-    metaAiStreaming: 'Meta AI inajibu...',
+    metaAiStreaming: 'Inakagua Google na tovuti mbalimbali...',
+    metaAiVerifyingWeb: 'Inahakiki taarifa kutoka tovuti mbalimbali...',
     metaAiPrivateBadge: 'Faragha · Wewe tu',
     metaAiSuggestions: [
       'Habari mpya za teknolojia na sayansi duniani leo',
@@ -668,7 +672,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiTypingPrompt: 'Message ou @meta <question>...',
     metaAiInlineCardTitle: 'Réponse Meta AI',
     metaAiDismissCard: 'Fermer',
-    metaAiStreaming: 'Meta AI répond...',
+    metaAiStreaming: 'Vérification sur Google et les sites web...',
+    metaAiVerifyingWeb: 'Vérification des faits sur les sites web...',
     metaAiPrivateBadge: 'Privé · Vous seul',
     metaAiSuggestions: [
       'Dernières actualités tech et scientifiques aujourd’hui',

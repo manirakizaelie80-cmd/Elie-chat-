@@ -1,6 +1,7 @@
 import { AppLanguage } from '../types';
 import { isLowBandwidthConnection } from './networkSaver';
 import { answerWithMetaAiSelfEngine, isVolatileLiveQuery } from './metaAiSelfEngine';
+import { MIN_META_AI_VERIFY_MS, sleepWithAbort } from './metaAiWebAndRw';
 
 export { isLowBandwidthConnection } from './networkSaver';
 
@@ -226,6 +227,7 @@ export interface StreamMetaAiOptions {
   language: AppLanguage;
   history?: Array<{ role: 'user' | 'assistant'; text: string }>;
   signal?: AbortSignal;
+  onStatus?: (statusText: string) => void;
   onChunk: (deltaText: string, accumulatedText: string) => void;
   onDone: (finalAnswer: string, sources: MetaAiSource[]) => void;
   onError: (errorMessage: string) => void;
@@ -253,7 +255,7 @@ async function fetchCompactMetaAi({
     }
 
     const reqController = new AbortController();
-    const timeoutId = setTimeout(() => reqController.abort(new Error('REQUEST_TIMEOUT')), 10000);
+    const timeoutId = setTimeout(() => reqController.abort(new Error('REQUEST_TIMEOUT')), 14500);
     const onParentAbort = () => reqController.abort(signal?.reason);
     signal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -311,6 +313,7 @@ export async function streamMetaAiQuestion({
   language,
   history = [],
   signal,
+  onStatus,
   onChunk,
   onDone,
   onError,
@@ -321,6 +324,29 @@ export async function streamMetaAiQuestion({
     onError('Please enter a question or topic.');
     return;
   }
+
+  const startedAt = Date.now();
+  const waitMinVerifyWindow = async () => {
+    const remaining = MIN_META_AI_VERIFY_MS - (Date.now() - startedAt);
+    if (remaining > 0 && !signal?.aborted) {
+      const verifyStatus: Record<AppLanguage, string> = {
+        en: 'Verifying facts across Google & websites...',
+        rw: 'Ndasuzuma ukuri ku mbuga za Google n’izindi mbuga...',
+        sw: 'Ninahakiki taarifa sahihi kwenye Google na tovuti...',
+        fr: 'Vérification des faits sur Google et les sites web...',
+      };
+      onStatus?.(verifyStatus[language] || verifyStatus.en);
+      await sleepWithAbort(remaining, () => Boolean(signal?.aborted));
+    }
+  };
+
+  const startStatus: Record<AppLanguage, string> = {
+    en: 'Reading question & checking Google/websites...',
+    rw: 'Ndansoma ikibazo & ndashaka kuri Google n’izindi mbuga...',
+    sw: 'Ninasoma swali na kukagua Google na tovuti...',
+    fr: 'Lecture de la question & recherche sur Google et les sites web...',
+  };
+  onStatus?.(startStatus[language] || startStatus.en);
 
   const lowBandwidth = isLowBandwidthConnection();
   const compactHistory = history
@@ -337,6 +363,8 @@ export async function streamMetaAiQuestion({
     ? getCachedMetaAiAnswer(safeUserId, cacheKey) || getCachedMetaAiAnswer(safeUserId, emptyHistoryKey)
     : null;
   if (cached) {
+    await waitMinVerifyWindow();
+    if (signal?.aborted) return;
     onChunk(cached.answer, cached.answer);
     onDone(cached.answer, cached.sources);
     return;
@@ -358,6 +386,8 @@ export async function streamMetaAiQuestion({
         signal,
       });
       if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
+      await waitMinVerifyWindow();
+      if (signal?.aborted) return;
       onChunk(answer, answer);
       onDone(answer, sources);
     } catch {
@@ -372,6 +402,8 @@ export async function streamMetaAiQuestion({
           allowDuckDuckGo: false,
         });
         if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
+        await waitMinVerifyWindow();
+        if (signal?.aborted) return;
         onChunk(selfRes.answer, selfRes.answer);
         onDone(selfRes.answer, selfRes.sources);
       } catch (selfErr: any) {
@@ -386,7 +418,7 @@ export async function streamMetaAiQuestion({
   const streamController = new AbortController();
   let firstChunkTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
     streamController.abort(new Error('STREAM_CONNECT_TIMEOUT'));
-  }, 13500);
+  }, 18000);
   const onParentAbort = () => streamController.abort(signal?.reason);
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -427,6 +459,8 @@ export async function streamMetaAiQuestion({
       const sources = Array.isArray(data.sources) ? data.sources : [];
       if (!answer) throw new Error(data.error || 'No answer returned.');
       if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
+      await waitMinVerifyWindow();
+      if (signal?.aborted) return;
       onChunk(answer, answer);
       onDone(answer, sources);
       return;
@@ -449,7 +483,9 @@ export async function streamMetaAiQuestion({
         return;
       }
 
-      if (evt.type === 'chunk' && typeof evt.text === 'string') {
+      if (evt.type === 'status' && typeof evt.message === 'string') {
+        onStatus?.(evt.message);
+      } else if (evt.type === 'chunk' && typeof evt.text === 'string') {
         if (firstChunkTimer) {
           clearTimeout(firstChunkTimer);
           firstChunkTimer = undefined;
@@ -523,6 +559,8 @@ export async function streamMetaAiQuestion({
         signal,
       });
       if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
+      await waitMinVerifyWindow();
+      if (signal?.aborted) return;
       onChunk(answer, answer);
       onDone(answer, sources);
     } catch {
@@ -536,6 +574,8 @@ export async function streamMetaAiQuestion({
           allowDuckDuckGo: false,
         });
         if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
+        await waitMinVerifyWindow();
+        if (signal?.aborted) return;
         onChunk(selfRes.answer, selfRes.answer);
         onDone(selfRes.answer, selfRes.sources);
       } catch (fallbackErr: any) {

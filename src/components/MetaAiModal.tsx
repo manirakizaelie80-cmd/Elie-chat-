@@ -90,6 +90,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
   const [entries, setEntries] = useState<MetaAiEntry[]>(() => loadMetaAiHistory(userId));
   const [query, setQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [statusText, setStatusText] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [lowDataActive, setLowDataActive] = useState<boolean>(() => isLowBandwidthConnection());
@@ -181,6 +182,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
     isStreamingLocallyRef.current = true;
     setEntries(optimisticEntries);
     setQuery('');
+    setStatusText(strings.metaAiStreaming);
     setIsLoading(true);
 
     await streamMetaAiQuestion({
@@ -189,6 +191,9 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
       language,
       history: priorHistory,
       signal: controller.signal,
+      onStatus: (msg) => {
+        setStatusText(msg);
+      },
       onChunk: (_delta, accumulated) => {
         setEntries((prev) =>
           prev.map((item) =>
@@ -199,6 +204,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
       onDone: (finalAnswer, sources) => {
         isStreamingLocallyRef.current = false;
         setIsLoading(false);
+        setStatusText('');
         setEntries((prev) => {
           const updated = prev.map((item) =>
             item.id === assistantId
@@ -212,6 +218,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
       onError: (errText) => {
         isStreamingLocallyRef.current = false;
         setIsLoading(false);
+        setStatusText('');
         setErrorMsg(errText);
         setEntries((prev) => {
           const cleaned = prev.filter((item) => item.id !== assistantId);
@@ -412,8 +419,8 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                         </div>
                       ) : (
                         <div className="flex items-center gap-2 text-cyan-300 py-0.5">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
-                          <span>{strings.metaAiStreaming}</span>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400 shrink-0" />
+                          <span>{statusText || strings.metaAiStreaming}</span>
                         </div>
                       )}
                     </div>

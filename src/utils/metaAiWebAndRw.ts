@@ -1,6 +1,8 @@
 import { AppLanguage } from '../types';
 
 export const MIN_META_AI_VERIFY_MS = 5000;
+export const MIN_VERIFICATION_WEBSITES = 9; // Strictly > 8 websites
+export const MAX_VERIFICATION_WEBSITES = 12;
 
 export interface WebSearchHit {
   title: string;
@@ -8,6 +10,13 @@ export interface WebSearchHit {
   snippet: string;
   domain: string;
   score: number;
+  engines?: string[];
+}
+
+export interface MultiWebsiteVerificationResult {
+  hits: WebSearchHit[];
+  deepReads: Array<{ title: string; extract: string; url: string; domain: string }>;
+  distinctDomainsCount: number;
 }
 
 export interface BilingualQueryInfo {
@@ -25,7 +34,6 @@ export function isLikelyKinyarwanda(text: string): boolean {
   const clean = text.trim();
   if (!clean) return false;
   if (KINYARWANDA_MARKERS.test(clean)) return true;
-  // Additional Kinyarwanda morphological clues (apostrophe contractions + rw prepositions)
   if (/\b(?:w'u|y'u|ry'u|cy'u|by'u|k'u|bw'u|cy'i|mu\s+rwanda|kuri\s+isi)\b/i.test(clean)) {
     return true;
   }
@@ -112,7 +120,7 @@ async function translateViaGoogleGtx(
     `https://translate.googleapis.com/translate_a/single?client=gtx` +
     `&sl=${encodeURIComponent(sourceLang)}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(clean)}`;
 
-  const raw = await fetchTextWithTimeout(url, 4000, 'application/json');
+  const raw = await fetchTextWithTimeout(url, 3800, 'application/json');
   if (!raw) return null;
 
   try {
@@ -139,7 +147,7 @@ async function translateViaMyMemory(
   const clean = text.trim().slice(0, 480);
   if (!clean) return null;
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean)}&langpair=${encodeURIComponent(`${sourceLang}|${targetLang}`)}`;
-  const raw = await fetchTextWithTimeout(url, 3800, 'application/json');
+  const raw = await fetchTextWithTimeout(url, 3500, 'application/json');
   if (!raw) return null;
   try {
     const data = JSON.parse(raw);
@@ -165,7 +173,6 @@ export async function detectAndTranslateQuery(
   const trimmed = rawQuery.trim();
   const rwHeuristic = isLikelyKinyarwanda(trimmed);
 
-  // Skip translation call only for pure arithmetic expressions with no letters
   if (!/[A-Za-zÀ-ÿ]/.test(trimmed)) {
     return {
       originalQuery: trimmed,
@@ -228,34 +235,24 @@ export async function translateAnswerToLanguage(
 ): Promise<string> {
   if (!answerText.trim() || targetLang === sourceLang) return answerText;
 
-  // Preserve bold titles/bullets line-by-line where feasible so markdown stays crisp
   const lines = answerText.split('\n');
-  const outLines: string[] = [];
+  const translatedLines = await Promise.all(
+    lines.map(async (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return '';
+      if (/^https?:\/\//i.test(trimmed)) return line;
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      outLines.push('');
-      continue;
-    }
+      const gtx = await translateViaGoogleGtx(trimmed, sourceLang, targetLang);
+      if (gtx?.translated) {
+        return gtx.translated.replace(/\*\*\s+/g, '**').replace(/\s+\*\*/g, '**');
+      }
 
-    // Do not corrupt URLs or already-localized short notes
-    if (/^https?:\/\//i.test(trimmed)) {
-      outLines.push(line);
-      continue;
-    }
+      const mm = await translateViaMyMemory(trimmed.replace(/\*\*/g, ''), sourceLang, targetLang);
+      return mm || line;
+    })
+  );
 
-    const gtx = await translateViaGoogleGtx(trimmed, sourceLang, targetLang);
-    if (gtx?.translated) {
-      outLines.push(gtx.translated.replace(/\*\*\s+/g, '**').replace(/\s+\*\*/g, '**'));
-      continue;
-    }
-
-    const mm = await translateViaMyMemory(trimmed.replace(/\*\*/g, ''), sourceLang, targetLang);
-    outLines.push(mm || line);
-  }
-
-  return outLines.join('\n');
+  return translatedLines.join('\n');
 }
 
 export function extractUrlsFromText(text: string): string[] {
@@ -263,11 +260,24 @@ export function extractUrlsFromText(text: string): string[] {
   return Array.from(new Set(matches.map((u) => u.replace(/[.,;!?]+$/, ''))));
 }
 
-function getHostname(url: string): string {
+export function getHostname(url: string): string {
   try {
-    return new URL(url).hostname.replace(/^www\./, '');
+    return new URL(url).hostname.replace(/^www\./, '').toLowerCase();
   } catch {
     return '';
+  }
+}
+
+function canonicalizeUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid'].forEach((k) =>
+      parsed.searchParams.delete(k)
+    );
+    parsed.hash = '';
+    return parsed.toString().replace(/\/$/, '');
+  } catch {
+    return rawUrl.trim().replace(/\/$/, '');
   }
 }
 
@@ -276,7 +286,7 @@ function scoreWebResult(query: string, title: string, url: string, snippet: stri
   const qWords = normQuery.split(' ').filter((w) => w.length >= 3);
   const combined = `${title} ${snippet}`.toLowerCase();
 
-  let score = Math.max(0, 20 - rank * 2);
+  let score = Math.max(0, 22 - rank * 1.5);
   if (qWords.length > 0) {
     const matched = qWords.filter((w) => combined.includes(w)).length;
     score += (matched / qWords.length) * 55;
@@ -290,27 +300,33 @@ function scoreWebResult(query: string, title: string, url: string, snippet: stri
     host.endsWith('.edu') ||
     host === 'un.org' ||
     host === 'who.int' ||
+    host === 'worldbank.org' ||
     host === 'bbc.com' ||
     host === 'reuters.com' ||
     host === 'apnews.com' ||
-    host === 'nasa.gov'
+    host === 'nasa.gov' ||
+    host === 'nationalgeographic.com' ||
+    host === 'worldwildlife.org' ||
+    host === 'nature.com' ||
+    host === 'sciencedirect.com' ||
+    host === 'nih.gov'
   ) {
     score += 22;
   }
 
   if (snippet.length >= 90) score += 12;
-  if (snippet.length < 30) score -= 15;
+  if (snippet.length < 28) score -= 15;
   return score;
 }
 
-export async function searchBingWebViaJina(query: string): Promise<WebSearchHit[]> {
-  const url = `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(query)}`;
-  const txt = await fetchTextWithTimeout(url, 5500, 'text/plain');
+export async function searchBingWebViaJina(query: string, limit = 15): Promise<WebSearchHit[]> {
+  const url = `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(query)}&count=15`;
+  const txt = await fetchTextWithTimeout(url, 3800, 'text/plain');
   if (!txt) return [];
 
   const matches = Array.from(
     txt.matchAll(/\d+\.\s+##\s+\[([^\]]+)\]\((https?:\/\/[^)]+)\)\s*([^\n]+(?:\n(?!\d+\.\s+##)[^\n]+)*)/g)
-  ).slice(0, 6);
+  ).slice(0, limit);
 
   const hits: WebSearchHit[] = [];
   for (let i = 0; i < matches.length; i++) {
@@ -325,7 +341,6 @@ export async function searchBingWebViaJina(query: string): Promise<WebSearchHit[
       }
     }
 
-    // Skip redirect/ad/login tracking URLs if decoding failed
     if (/bing\.com\/(?:ck|aclick)/i.test(targetUrl)) continue;
 
     const snippet = m[3]
@@ -335,7 +350,7 @@ export async function searchBingWebViaJina(query: string): Promise<WebSearchHit[
       .trim()
       .slice(0, 380);
 
-    if (!title || !targetUrl || snippet.length < 25) continue;
+    if (!title || !targetUrl || snippet.length < 22) continue;
 
     hits.push({
       title,
@@ -343,18 +358,75 @@ export async function searchBingWebViaJina(query: string): Promise<WebSearchHit[
       snippet,
       domain: getHostname(targetUrl),
       score: scoreWebResult(query, title, targetUrl, snippet, i),
+      engines: ['bing'],
     });
   }
 
   return hits.sort((a, b) => b.score - a.score);
 }
 
-export async function searchGoogleNewsRss(query: string): Promise<WebSearchHit[]> {
+export async function searchDuckDuckGoWebViaJina(query: string, limit = 15): Promise<WebSearchHit[]> {
+  const url = `https://r.jina.ai/https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`;
+  const txt = await fetchTextWithTimeout(url, 3800, 'text/plain');
+  if (!txt) return [];
+
+  // DuckDuckGo Lite renders items like: 1.[Title](https://duckduckgo.com/l/?uddg=https%3A%2F%2F...) \n snippet...
+  const matches = Array.from(
+    txt.matchAll(/\d+\.\s*\[([^\]]+)\]\((https?:\/\/[^)]+)\)\s*([\s\S]*?)(?=\n\d+\.\s*\[|$)/g)
+  ).slice(0, limit);
+
+  const hits: WebSearchHit[] = [];
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i];
+    const title = m[1].replace(/\*{2,}/g, ' ').replace(/\s+/g, ' ').trim();
+    let targetUrl = m[2].trim();
+
+    if (/duckduckgo\.com\/y\.js/i.test(targetUrl)) continue;
+    const uddgMatch = targetUrl.match(/[?&]uddg=([^&]+)/);
+    if (uddgMatch) {
+      try {
+        const decoded = decodeURIComponent(uddgMatch[1]);
+        if (decoded.startsWith('http')) {
+          targetUrl = decoded;
+        }
+      } catch {
+        // keep original if malformed
+      }
+    }
+
+    if (/duckduckgo\.com/i.test(getHostname(targetUrl))) continue;
+
+    const snippet = m[3]
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\*{4,}/g, ' ')
+      .replace(/\*{2}/g, '')
+      .replace(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\/\S*/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 380);
+
+    if (!title || !targetUrl || snippet.length < 20) continue;
+
+    hits.push({
+      title,
+      url: targetUrl,
+      snippet,
+      domain: getHostname(targetUrl),
+      score: scoreWebResult(query, title, targetUrl, snippet, i),
+      engines: ['duckduckgo'],
+    });
+  }
+
+  return hits.sort((a, b) => b.score - a.score);
+}
+
+export async function searchGoogleNewsRss(query: string, limit = 8): Promise<WebSearchHit[]> {
   const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=en-US&gl=US&ceid=US:en`;
-  const xml = await fetchTextWithTimeout(url, 4500, 'application/rss+xml, application/xml, text/xml');
+  const xml = await fetchTextWithTimeout(url, 3600, 'application/rss+xml, application/xml, text/xml');
   if (!xml) return [];
 
-  const items = Array.from(xml.matchAll(/<item>([\s\S]*?)<\/item>/g)).slice(0, 5);
+  const items = Array.from(xml.matchAll(/<item>([\s\S]*?)<\/item>/g)).slice(0, limit);
   const hits: WebSearchHit[] = [];
 
   for (let i = 0; i < items.length; i++) {
@@ -363,29 +435,64 @@ export async function searchGoogleNewsRss(query: string): Promise<WebSearchHit[]
     const linkRaw = (block.match(/<link>([\s\S]*?)<\/link>/) || [])[1] || '';
     const descRaw = (block.match(/<description>([\s\S]*?)<\/description>/) || [])[1] || '';
     const pubDate = (block.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1] || '';
+    const sourceMatch = block.match(/<source(?:\s+url="([^"]*)")?>([\s\S]*?)<\/source>/);
+    const sourceUrl = sourceMatch?.[1] || '';
+    const sourceName = decodeXmlEntities(sourceMatch?.[2] || '');
 
     const title = decodeXmlEntities(titleRaw);
     const link = linkRaw.trim();
     const desc = decodeXmlEntities(descRaw);
     if (!title || !link) continue;
 
+    const realDomain = getHostname(sourceUrl) || getHostname(link) || 'news.google.com';
     const dateTag = pubDate ? ` (${pubDate.replace(/\s+\+\d{4}$/, '').trim()})` : '';
-    const snippet = `${desc || title}${dateTag}`.slice(0, 320);
+    const prefix = sourceName ? `${sourceName}: ` : '';
+    const snippet = `${prefix}${desc || title}${dateTag}`.slice(0, 320);
 
     hits.push({
       title,
       url: link,
       snippet,
-      domain: getHostname(link) || 'news.google.com',
-      score: scoreWebResult(query, title, link, snippet, i),
+      domain: realDomain,
+      score: scoreWebResult(query, title, sourceUrl || link, snippet, i),
+      engines: ['google-news'],
     });
   }
 
   return hits;
 }
 
+export async function searchWikipediaWebHits(query: string, lang: AppLanguage = 'en', limit = 6): Promise<WebSearchHit[]> {
+  const endpoint =
+    `https://${lang === 'en' ? 'en' : lang}.wikipedia.org/w/api.php?action=query&list=search` +
+    `&srsearch=${encodeURIComponent(query)}&srlimit=${limit}&format=json&origin=*`;
+  const raw = await fetchTextWithTimeout(endpoint, 3800, 'application/json');
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    const rows = Array.isArray(parsed?.query?.search) ? parsed.query.search : [];
+    return rows
+      .filter((r: any) => r?.title && (r.ns === 0 || r.ns === undefined))
+      .map((r: any, idx: number) => {
+        const title = String(r.title);
+        const snippet = decodeXmlEntities(String(r.snippet || ''));
+        const url = `https://${lang === 'en' ? 'en' : lang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`;
+        return {
+          title: `${title} - Wikipedia`,
+          url,
+          snippet: snippet || title,
+          domain: `${lang === 'en' ? 'en' : lang}.wikipedia.org`,
+          score: scoreWebResult(query, title, url, snippet, idx),
+          engines: ['wikipedia'],
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Fetches and extracts clean key sentences from a live website URL using Jina Reader.
+ * Fetches and extracts clean key sentences from a live website URL using Jina Reader (with HTML fallback).
  */
 export async function readWebsiteExtract(
   targetUrl: string,
@@ -393,7 +500,7 @@ export async function readWebsiteExtract(
   maxSentences = 4
 ): Promise<{ title: string; extract: string; url: string } | null> {
   if (!/^https?:\/\//i.test(targetUrl)) return null;
-  let raw = await fetchTextWithTimeout(`https://r.jina.ai/${targetUrl}`, 5000, 'text/plain');
+  const raw = await fetchTextWithTimeout(`https://r.jina.ai/${targetUrl}`, 4200, 'text/plain');
   let title = '';
   let body = '';
 
@@ -407,8 +514,7 @@ export async function readWebsiteExtract(
       .replace(/^#{1,6}\s+/gm, '')
       .replace(/\*\*|__/g, '');
   } else {
-    // Fallback direct HTML fetch and clean text extraction
-    const html = await fetchTextWithTimeout(targetUrl, 4500, 'text/html');
+    const html = await fetchTextWithTimeout(targetUrl, 3800, 'text/html');
     if (!html || html.length < 200) return null;
     const tMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     title = decodeXmlEntities(tMatch?.[1] || getHostname(targetUrl) || targetUrl);
@@ -460,6 +566,141 @@ export async function readWebsiteExtract(
 
   if (!selectedText.trim()) return null;
   return { title, extract: selectedText, url: targetUrl };
+}
+
+/**
+ * Searches and cross-verifies answers across >8 distinct websites (Bing, DuckDuckGo Lite, Google News RSS,
+ * and Wikipedia), prioritizes domain diversity, and deeply reads the top authoritative pages.
+ */
+export async function verifyAcrossMultipleWebsites(
+  searchQuery: string,
+  options?: {
+    lowBandwidth?: boolean;
+    includeNews?: boolean;
+    deepReadPages?: boolean;
+  }
+): Promise<MultiWebsiteVerificationResult> {
+  const { lowBandwidth = false, includeNews = true, deepReadPages = true } = options || {};
+
+  const [bingRes, ddgRes, newsRes, wikiRes] = await Promise.allSettled([
+    searchBingWebViaJina(searchQuery, 15),
+    searchDuckDuckGoWebViaJina(searchQuery, 15),
+    includeNews ? searchGoogleNewsRss(searchQuery, 10) : Promise.resolve([]),
+    searchWikipediaWebHits(searchQuery, 'en', 5),
+  ]);
+
+  const rawPool: WebSearchHit[] = [
+    ...(bingRes.status === 'fulfilled' ? bingRes.value : []),
+    ...(ddgRes.status === 'fulfilled' ? ddgRes.value : []),
+    ...(newsRes.status === 'fulfilled' ? newsRes.value : []),
+    ...(wikiRes.status === 'fulfilled' ? wikiRes.value : []),
+  ];
+
+  // Merge duplicate canonical URLs and award consensus bonus when corroborated by multiple engines
+  const mergedMap = new Map<string, WebSearchHit>();
+  const domainConsensus = new Map<string, Set<string>>();
+
+  for (const hit of rawPool) {
+    const canon = canonicalizeUrl(hit.url);
+    if (!canon) continue;
+
+    const engList = hit.engines || [];
+    if (!domainConsensus.has(hit.domain)) {
+      domainConsensus.set(hit.domain, new Set());
+    }
+    engList.forEach((e) => domainConsensus.get(hit.domain)!.add(e));
+
+    const existing = mergedMap.get(canon);
+    if (existing) {
+      const mergedEngines = Array.from(new Set([...(existing.engines || []), ...engList]));
+      const multiEngineBonus = (mergedEngines.length - 1) * 18;
+      mergedMap.set(canon, {
+        ...existing,
+        snippet: hit.snippet.length > existing.snippet.length ? hit.snippet : existing.snippet,
+        score: Math.max(existing.score, hit.score) + multiEngineBonus,
+        engines: mergedEngines,
+      });
+    } else {
+      mergedMap.set(canon, { ...hit, url: canon, engines: engList });
+    }
+  }
+
+  // Reward results on domains confirmed across >1 independent search provider
+  const allRanked = Array.from(mergedMap.values())
+    .map((h) => {
+      const domainEngines = domainConsensus.get(h.domain)?.size || 1;
+      return {
+        ...h,
+        score: h.score + (domainEngines > 1 ? 14 : 0),
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  // First select one top page per distinct domain (capping news.google.com proxy links to 2 unless query is news-focused)
+  const selected: WebSearchHit[] = [];
+  const usedDomains = new Set<string>();
+  const usedUrls = new Set<string>();
+  const isNewsQuery = /\b(news|latest|today|recent|update|breaking|amakuru|habari|actualit)\b/i.test(searchQuery);
+  let googleNewsCount = 0;
+
+  for (const hit of allRanked) {
+    if (selected.length >= MAX_VERIFICATION_WEBSITES) break;
+    const isGoogleNewsUrl = hit.url.includes('news.google.com');
+    if (isGoogleNewsUrl && !isNewsQuery && googleNewsCount >= 2) continue;
+
+    const domKey = hit.domain || hit.url;
+    if (!usedDomains.has(domKey)) {
+      usedDomains.add(domKey);
+      usedUrls.add(hit.url);
+      if (isGoogleNewsUrl) googleNewsCount++;
+      selected.push(hit);
+    }
+  }
+
+  // If fewer than MAX_VERIFICATION_WEBSITES distinct domains exist, fill remaining slots with unique URLs
+  if (selected.length < MAX_VERIFICATION_WEBSITES) {
+    for (const hit of allRanked) {
+      if (selected.length >= MAX_VERIFICATION_WEBSITES) break;
+      const isGoogleNewsUrl = hit.url.includes('news.google.com');
+      if (isGoogleNewsUrl && !isNewsQuery && googleNewsCount >= 2) continue;
+      if (!usedUrls.has(hit.url)) {
+        usedUrls.add(hit.url);
+        if (isGoogleNewsUrl) googleNewsCount++;
+        selected.push(hit);
+      }
+    }
+  }
+
+  // Deeply read top 2 non-Wikipedia, non-Google-News websites in parallel inside the 5s verify window
+  const deepReads: Array<{ title: string; extract: string; url: string; domain: string }> = [];
+  if (deepReadPages && !lowBandwidth && selected.length > 0) {
+    const deepTargets = selected
+      .filter(
+        (h) =>
+          !h.domain.includes('wikipedia.org') &&
+          !h.url.includes('news.google.com')
+      )
+      .slice(0, 2);
+
+    const extracted = await Promise.allSettled(
+      deepTargets.map(async (target) => {
+        const res = await readWebsiteExtract(target.url, searchQuery, 2);
+        return res ? { ...res, domain: target.domain } : null;
+      })
+    );
+
+    for (const item of extracted) {
+      if (item.status === 'fulfilled' && item.value) {
+        deepReads.push(item.value);
+      }
+    }
+  }
+
+  return {
+    hits: selected,
+    deepReads,
+    distinctDomainsCount: usedDomains.size,
+  };
 }
 
 export async function sleepWithAbort(

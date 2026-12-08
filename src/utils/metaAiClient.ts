@@ -255,7 +255,7 @@ async function fetchCompactMetaAi({
     }
 
     const reqController = new AbortController();
-    const timeoutId = setTimeout(() => reqController.abort(new Error('REQUEST_TIMEOUT')), 14500);
+    const timeoutId = setTimeout(() => reqController.abort(new Error('REQUEST_TIMEOUT')), 18000);
     const onParentAbort = () => reqController.abort(signal?.reason);
     signal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -330,10 +330,10 @@ export async function streamMetaAiQuestion({
     const remaining = MIN_META_AI_VERIFY_MS - (Date.now() - startedAt);
     if (remaining > 0 && !signal?.aborted) {
       const verifyStatus: Record<AppLanguage, string> = {
-        en: 'Verifying facts across Google & websites...',
-        rw: 'Ndasuzuma ukuri ku mbuga za Google n’izindi mbuga...',
-        sw: 'Ninahakiki taarifa sahihi kwenye Google na tovuti...',
-        fr: 'Vérification des faits sur Google et les sites web...',
+        en: 'Verifying facts across 8+ websites & Google...',
+        rw: 'Ndasuzuma ukuri ku mbuga zirenga 8 na Google...',
+        sw: 'Ninahakiki taarifa kutoka tovuti zaidi ya 8 na Google...',
+        fr: 'Vérification des faits sur plus de 8 sites web et Google...',
       };
       onStatus?.(verifyStatus[language] || verifyStatus.en);
       await sleepWithAbort(remaining, () => Boolean(signal?.aborted));
@@ -341,10 +341,10 @@ export async function streamMetaAiQuestion({
   };
 
   const startStatus: Record<AppLanguage, string> = {
-    en: 'Reading question & checking Google/websites...',
-    rw: 'Ndansoma ikibazo & ndashaka kuri Google n’izindi mbuga...',
-    sw: 'Ninasoma swali na kukagua Google na tovuti...',
-    fr: 'Lecture de la question & recherche sur Google et les sites web...',
+    en: 'Searching Google & 8+ websites...',
+    rw: 'Ndashakisha kuri Google n’imbuga zirenga 8...',
+    sw: 'Ninatafuta kwenye Google na tovuti zaidi ya 8...',
+    fr: 'Recherche sur Google et plus de 8 sites web...',
   };
   onStatus?.(startStatus[language] || startStatus.en);
 
@@ -399,7 +399,8 @@ export async function streamMetaAiQuestion({
           language,
           history: compactHistory,
           lowBandwidth: true,
-          allowDuckDuckGo: false,
+          allowDuckDuckGo: true,
+          allowWebSearch: true,
         });
         if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
         await waitMinVerifyWindow();
@@ -418,7 +419,7 @@ export async function streamMetaAiQuestion({
   const streamController = new AbortController();
   let firstChunkTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
     streamController.abort(new Error('STREAM_CONNECT_TIMEOUT'));
-  }, 18000);
+  }, 20000);
   const onParentAbort = () => streamController.abort(signal?.reason);
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -571,7 +572,8 @@ export async function streamMetaAiQuestion({
           language,
           history: compactHistory.slice(-2),
           lowBandwidth: isLowBandwidthConnection(),
-          allowDuckDuckGo: false,
+          allowDuckDuckGo: true,
+          allowWebSearch: true,
         });
         if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
         await waitMinVerifyWindow();

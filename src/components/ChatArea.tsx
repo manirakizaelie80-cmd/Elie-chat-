@@ -224,7 +224,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [inlineMetaAnswer, setInlineMetaAnswer] = useState('');
   const [inlineMetaSources, setInlineMetaSources] = useState<MetaAiSource[]>([]);
   const [inlineMetaStreaming, setInlineMetaStreaming] = useState(false);
+  const [inlineMetaStatus, setInlineMetaStatus] = useState('');
   const [inlineMetaError, setInlineMetaError] = useState<string | null>(null);
+  const [metaAiStatus, setMetaAiStatus] = useState('');
   const [inlineCopied, setInlineCopied] = useState(false);
   const inlineAbortRef = useRef<AbortController | null>(null);
 
@@ -569,6 +571,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     metaStreamingLocallyRef.current = true;
     setMetaAiEntries((prev) => [...prev, userEntry, streamingEntry]);
     setInputText('');
+    setMetaAiStatus(strings.metaAiStreaming);
     setMetaAiLoading(true);
 
     await streamMetaAiQuestion({
@@ -577,6 +580,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       language,
       history: priorHistory,
       signal: controller.signal,
+      onStatus: (msg) => {
+        setMetaAiStatus(msg);
+      },
       onChunk: (_delta, accumulated) => {
         setMetaAiEntries((prev) =>
           prev.map((item) =>
@@ -587,6 +593,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       onDone: (finalAnswer, sources) => {
         metaStreamingLocallyRef.current = false;
         setMetaAiLoading(false);
+        setMetaAiStatus('');
         setMetaAiEntries((prev) => {
           const updated = prev.map((item) =>
             item.id === assistantId
@@ -600,6 +607,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       onError: (errText) => {
         metaStreamingLocallyRef.current = false;
         setMetaAiLoading(false);
+        setMetaAiStatus('');
         setMetaAiError(errText);
         setMetaAiEntries((prev) => {
           const cleaned = prev.filter((item) => item.id !== assistantId);
@@ -627,6 +635,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setInlineMetaAnswer('');
     setInlineMetaSources([]);
     setInlineMetaError(null);
+    setInlineMetaStatus(strings.metaAiStreaming);
     setInlineMetaStreaming(true);
     setInlineCopied(false);
 
@@ -636,6 +645,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       language,
       history: [],
       signal: controller.signal,
+      onStatus: (msg) => {
+        setInlineMetaStatus(msg);
+      },
       onChunk: (_delta, accumulated) => {
         setInlineMetaAnswer(accumulated);
       },
@@ -643,10 +655,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         setInlineMetaAnswer(finalAnswer);
         setInlineMetaSources(sources);
         setInlineMetaStreaming(false);
+        setInlineMetaStatus('');
       },
       onError: (errText) => {
         setInlineMetaError(errText);
         setInlineMetaStreaming(false);
+        setInlineMetaStatus('');
       },
     });
   };
@@ -1348,29 +1362,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         ) : (
                           <div className="flex items-center gap-2 text-cyan-300 py-0.5">
                             <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
-                            <span>{strings.metaAiStreaming}</span>
+                            <span>{metaAiStatus || strings.metaAiStreaming}</span>
                           </div>
                         )}
 
                         {!isUser && entry.sources && entry.sources.length > 0 && (
                           <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
                             <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              {strings.metaAiSources}
+                              {strings.metaAiSources} ({entry.sources.length})
                             </p>
                             <div className="flex flex-wrap gap-1.5">
-                              {entry.sources.map((src, sIdx) => (
-                                <a
-                                  key={sIdx}
-                                  href={src.uri}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[10px] text-cyan-300 max-w-[200px] transition-colors"
-                                  title={src.title}
-                                >
-                                  <span className="truncate">{src.title}</span>
-                                  <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                                </a>
-                              ))}
+                              {entry.sources.map((src, sIdx) => {
+                                let host = '';
+                                try {
+                                  host = new URL(src.uri).hostname.replace(/^www\./, '');
+                                } catch {
+                                  host = '';
+                                }
+                                return (
+                                  <a
+                                    key={sIdx}
+                                    href={src.uri}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[10px] text-cyan-300 max-w-[220px] transition-colors"
+                                    title={`${src.title}${host ? ` (${host})` : ''}`}
+                                  >
+                                    <span className="truncate">
+                                      {host ? `${host} · ${src.title}` : src.title}
+                                    </span>
+                                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                                  </a>
+                                );
+                              })}
                             </div>
                           </div>
                         )}
@@ -1891,25 +1915,40 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             ) : (
               <div className="flex items-center gap-2 text-xs text-cyan-300 py-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
-                <span>{strings.metaAiStreaming}</span>
+                <span>{inlineMetaStatus || strings.metaAiStreaming}</span>
               </div>
             )}
 
             {inlineMetaSources.length > 0 && (
-              <div className="pt-1.5 border-t border-slate-800/80 flex flex-wrap gap-1.5">
-                {inlineMetaSources.map((src, idx) => (
-                  <a
-                    key={idx}
-                    href={src.uri}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[10px] text-cyan-300 max-w-[180px]"
-                    title={src.title}
-                  >
-                    <span className="truncate">{src.title}</span>
-                    <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-                  </a>
-                ))}
+              <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  {strings.metaAiSources} ({inlineMetaSources.length})
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {inlineMetaSources.map((src, idx) => {
+                    let host = '';
+                    try {
+                      host = new URL(src.uri).hostname.replace(/^www\./, '');
+                    } catch {
+                      host = '';
+                    }
+                    return (
+                      <a
+                        key={idx}
+                        href={src.uri}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[10px] text-cyan-300 max-w-[210px]"
+                        title={`${src.title}${host ? ` (${host})` : ''}`}
+                      >
+                        <span className="truncate">
+                          {host ? `${host} · ${src.title}` : src.title}
+                        </span>
+                        <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                      </a>
+                    );
+                  })}
+                </div>
               </div>
             )}
 

@@ -2,12 +2,12 @@ import { AppLanguage } from '../types';
 import {
   detectAndTranslateQuery,
   extractUrlsFromText,
+  MAX_VERIFICATION_WEBSITES,
+  MultiWebsiteVerificationResult,
   normalizeKinyarwandaMath,
   readWebsiteExtract,
-  searchBingWebViaJina,
-  searchGoogleNewsRss,
   translateAnswerToLanguage,
-  WebSearchHit,
+  verifyAcrossMultipleWebsites,
 } from './metaAiWebAndRw';
 
 export interface SelfEngineSource {
@@ -846,12 +846,27 @@ function formatWikidataDate(rawTime: string): string {
 
 async function queryWikidataFact(
   intent: RelationalIntent,
-  lang: AppLanguage
+  lang: AppLanguage,
+  verificationQuery?: string,
+  allowWebSearch = false,
+  lowBandwidth = false,
+  preFetchedWeb?: MultiWebsiteVerificationResult
 ): Promise<SelfEngineResult | null> {
-  const searchData = await fetchJsonWithTimeout(
-    `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(intent.entity)}&language=en&limit=4&format=json&origin=*`,
-    4500
-  );
+  const [searchData, webVerify] = await Promise.all([
+    fetchJsonWithTimeout(
+      `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(intent.entity)}&language=en&limit=4&format=json&origin=*`,
+      4000
+    ),
+    preFetchedWeb
+      ? Promise.resolve(preFetchedWeb)
+      : allowWebSearch && verificationQuery
+        ? verifyAcrossMultipleWebsites(verificationQuery, {
+            lowBandwidth,
+            includeNews: true,
+            deepReadPages: false,
+          })
+        : Promise.resolve(null),
+  ]);
   const candidates = Array.isArray(searchData?.search) ? searchData.search : [];
   if (candidates.length === 0) return null;
 
@@ -1046,8 +1061,22 @@ async function queryWikidataFact(
   const bestSummary = bestLocal || bestEnglish;
 
   const sources: SelfEngineSource[] = [{ title: `Wikidata · ${entityLabel}`, uri: sourceUri }];
+  const seenUris = new Set<string>([sourceUri]);
+  const pushSource = (title: string, uri: string) => {
+    if (!uri || seenUris.has(uri) || sources.length >= MAX_VERIFICATION_WEBSITES) return;
+    seenUris.add(uri);
+    sources.push({ title, uri });
+  };
   if (bestSummary) {
-    sources.push({ title: bestSummary.title, uri: bestSummary.url });
+    pushSource(bestSummary.title, bestSummary.url);
+  }
+  if (enContext[0] && enContext[0].url) {
+    pushSource(`${enContext[0].title} - Wikipedia`, enContext[0].url);
+  }
+  if (webVerify?.hits?.length) {
+    for (const h of webVerify.hits) {
+      pushSource(h.title, h.url);
+    }
   }
 
   return {
@@ -1272,6 +1301,7 @@ export async function answerWithMetaAiSelfEngine(params: {
   lowBandwidth?: boolean;
   allowDuckDuckGo?: boolean;
   allowWebSearch?: boolean;
+  preFetchedWeb?: MultiWebsiteVerificationResult;
 }): Promise<SelfEngineResult> {
   const {
     query,
@@ -1280,6 +1310,7 @@ export async function answerWithMetaAiSelfEngine(params: {
     lowBandwidth = false,
     allowDuckDuckGo = false,
     allowWebSearch = allowDuckDuckGo,
+    preFetchedWeb,
   } = params;
 
   // 0. Understand Kinyarwanda (auto-detected even if UI language differs) & translate query for open-web lookup
@@ -1306,15 +1337,30 @@ export async function answerWithMetaAiSelfEngine(params: {
       ? searchQuery.replace(/https?:\/\/\S+/gi, '').trim() || pastedUrls[0]
       : searchQuery;
   if (pastedUrls.length > 0) {
-    const pageData = await readWebsiteExtract(pastedUrls[0], effectiveSearchQuery, lowBandwidth ? 2 : 4);
+    const [pageData, extraWeb] = await Promise.all([
+      readWebsiteExtract(pastedUrls[0], effectiveSearchQuery, lowBandwidth ? 2 : 4),
+      verifyAcrossMultipleWebsites(effectiveSearchQuery, {
+        lowBandwidth,
+        includeNews: true,
+        deepReadPages: false,
+      }),
+    ]);
     if (pageData) {
+      const linkSources: SelfEngineSource[] = [{ title: pageData.title, uri: pageData.url }];
+      const seenLinkUris = new Set<string>([pageData.url]);
+      for (const h of extraWeb.hits) {
+        if (!seenLinkUris.has(h.url) && linkSources.length < MAX_VERIFICATION_WEBSITES) {
+          seenLinkUris.add(h.url);
+          linkSources.push({ title: h.title, uri: h.url });
+        }
+      }
       let body = `**${pageData.title}**\n${pageData.extract}`;
       if (effectiveLang !== 'en') {
         body = await translateAnswerToLanguage(body, effectiveLang, 'en');
       }
       return {
         answer: body,
-        sources: [{ title: pageData.title, uri: pageData.url }],
+        sources: linkSources,
         engine: 'self-knowledge',
         effectiveLanguage: effectiveLang,
       };
@@ -1324,7 +1370,14 @@ export async function answerWithMetaAiSelfEngine(params: {
   // 3. Structured factual queries (capital, president/leader, population, currency, language, founder, date, area)
   const relIntent = detectRelationalIntent(query) || (bilingual.wasTranslated ? detectRelationalIntent(searchQuery) : null);
   if (relIntent) {
-    const wikidataFact = await queryWikidataFact(relIntent, effectiveLang);
+    const wikidataFact = await queryWikidataFact(
+      relIntent,
+      effectiveLang,
+      searchQuery,
+      allowWebSearch,
+      lowBandwidth,
+      preFetchedWeb
+    );
     if (wikidataFact) {
       if (effectiveLang === 'rw' && wikidataFact.answer.includes('\n\n')) {
         const [factLead, ...rest] = wikidataFact.answer.split('\n\n');
@@ -1349,35 +1402,44 @@ export async function answerWithMetaAiSelfEngine(params: {
     `${query} ${searchQuery}`
   );
 
-  // 4. Multi-source open-web verification: Web Search (Bing via Jina), Google News RSS, Dictionary, Wikipedia, DDG
+  // 4. Multi-website open-web cross-verification (>8 distinct websites across Bing, DuckDuckGo Lite, Google News RSS, Wikipedia)
   const dictPromise = tryDictionaryLookup(cleanLookupQuery, topic, effectiveLang);
   const wikiPromises: Promise<WikiHit[]>[] = [queryWikipedia(topic, effectiveLang, sentences)];
   if (effectiveLang !== 'en') {
     wikiPromises.push(queryWikipedia(topic, 'en', sentences));
   }
   const ddgPromise = allowDuckDuckGo ? queryDuckDuckGo(topic) : Promise.resolve(null);
-  const bingWebPromise: Promise<WebSearchHit[]> = allowWebSearch
-    ? searchBingWebViaJina(cleanLookupQuery)
-    : Promise.resolve([]);
-  const newsPromise: Promise<WebSearchHit[]> =
-    allowWebSearch && isNewsOrRecent
-      ? searchGoogleNewsRss(cleanLookupQuery)
-      : Promise.resolve([]);
+  const multiWebPromise: Promise<MultiWebsiteVerificationResult> = preFetchedWeb
+    ? Promise.resolve(preFetchedWeb)
+    : allowWebSearch
+      ? verifyAcrossMultipleWebsites(cleanLookupQuery, {
+          lowBandwidth,
+          includeNews: true,
+          deepReadPages: !lowBandwidth,
+        })
+      : Promise.resolve({ hits: [], deepReads: [], distinctDomainsCount: 0 });
 
-  const [dictHit, wikiSets, ddgHit, webHits, newsHits] = await Promise.all([
+  const [dictHit, wikiSets, ddgHit, multiWeb] = await Promise.all([
     dictPromise,
     Promise.all(wikiPromises),
     ddgPromise,
-    bingWebPromise,
-    newsPromise,
+    multiWebPromise,
   ]);
 
   if (dictHit) {
+    const dictSources = [...dictHit.sources];
+    const seenDict = new Set(dictSources.map((s) => s.uri));
+    for (const h of multiWeb.hits) {
+      if (!seenDict.has(h.url) && dictSources.length < MAX_VERIFICATION_WEBSITES) {
+        seenDict.add(h.url);
+        dictSources.push({ title: h.title, uri: h.url });
+      }
+    }
     if (effectiveLang === 'rw') {
       const translatedDict = await translateAnswerToLanguage(dictHit.answer, 'rw', 'en');
-      return { ...dictHit, answer: translatedDict, effectiveLanguage: effectiveLang };
+      return { ...dictHit, answer: translatedDict, sources: dictSources, effectiveLanguage: effectiveLang };
     }
-    return { ...dictHit, effectiveLanguage: effectiveLang };
+    return { ...dictHit, sources: dictSources, effectiveLanguage: effectiveLang };
   }
 
   const primaryWiki = wikiSets[0] || [];
@@ -1398,18 +1460,18 @@ export async function answerWithMetaAiSelfEngine(params: {
   const sources: SelfEngineSource[] = [];
   const seenUrls = new Set<string>();
   const addSource = (title: string, uri: string) => {
-    if (!uri || seenUrls.has(uri) || sources.length >= 5) return;
+    if (!uri || seenUrls.has(uri) || sources.length >= MAX_VERIFICATION_WEBSITES) return;
     seenUrls.add(uri);
     sources.push({ title, uri });
   };
 
-  const combinedWebHits = [...(isNewsOrRecent ? newsHits : []), ...webHits, ...(isNewsOrRecent ? webHits : newsHits)];
-  const nonWikiWebHits = combinedWebHits.filter((w) => !w.domain.includes('wikipedia.org'));
+  const webHits = multiWeb.hits;
+  const newsHits = webHits.filter((h) => h.engines?.includes('google-news'));
+  const nonWikiWebHits = webHits.filter((w) => !w.domain.includes('wikipedia.org'));
   const topWiki = chosenWiki[0];
-  const topWeb = combinedWebHits[0];
+  const topWeb = webHits[0];
   const topNonWiki = nonWikiWebHits[0];
 
-  // Decide whether open websites / news should lead (current events, better match, or authoritative site)
   const shouldWebLead =
     Boolean(topWeb) &&
     (isNewsOrRecent ||
@@ -1417,32 +1479,32 @@ export async function answerWithMetaAiSelfEngine(params: {
       topWiki.score < 55 ||
       (topNonWiki && topNonWiki.score >= 70 && (topWiki?.score ?? 0) < 100));
 
-  if (shouldWebLead && combinedWebHits.length > 0) {
+  if (shouldWebLead && webHits.length > 0) {
     const primaryHit = (isNewsOrRecent ? newsHits[0] || topWeb : topNonWiki || topWeb)!;
     addSource(primaryHit.title, primaryHit.url);
 
-    // Optionally read deeper page extract from top authoritative non-news website to ensure 100% accuracy
-    let deepExtract: string | null = null;
-    if (!lowBandwidth && !primaryHit.domain.includes('news.google.com')) {
-      const pageRead = await readWebsiteExtract(primaryHit.url, searchQuery, 2);
-      if (pageRead && pageRead.extract.length > primaryHit.snippet.length) {
-        deepExtract = pageRead.extract;
-      }
-    }
+    const deepForPrimary = multiWeb.deepReads.find((d) => d.url === primaryHit.url);
+    const deepExtract =
+      deepForPrimary && deepForPrimary.extract.length > primaryHit.snippet.length
+        ? deepForPrimary.extract
+        : null;
 
     const sections: string[] = [];
     sections.push(`**${primaryHit.title}**\n${deepExtract || primaryHit.snippet}`);
 
-    const extraHits = combinedWebHits.filter((h) => h.url !== primaryHit.url).slice(0, lowBandwidth ? 1 : 3);
-    if (extraHits.length > 0) {
-      const bullets = extraHits.map((h) => {
-        addSource(h.title, h.url);
-        return `- **${h.domain || h.title}:** ${h.snippet}`;
-      });
+    const corroboratingHits = webHits.filter((h) => h.url !== primaryHit.url);
+    const bulletHits = corroboratingHits.slice(0, lowBandwidth ? 3 : 4);
+    if (bulletHits.length > 0) {
+      const bullets = bulletHits.map((h) => `- **${h.domain || h.title}:** ${h.snippet}`);
       sections.push(bullets.join('\n'));
     }
 
-    if (topWiki && topWiki.score >= 45 && !sources.some((s) => s.uri === topWiki.url)) {
+    // Add all remaining verified websites (targeting >8 distinct websites) to citations
+    for (const h of corroboratingHits) {
+      addSource(h.title, h.url);
+    }
+
+    if (topWiki && topWiki.score >= 45 && !seenUrls.has(topWiki.url)) {
       addSource(topWiki.title, topWiki.url);
       if (!lowBandwidth) {
         const firstSentence = topWiki.extract.split(/(?<=[.!?])\s+/)[0] || topWiki.extract;
@@ -1463,14 +1525,19 @@ export async function answerWithMetaAiSelfEngine(params: {
     };
   }
 
-  // Otherwise Wikipedia / DDG has the clearest encyclopedic answer, enriched with verified web citations
+  // Otherwise Wikipedia / DDG has the clearest encyclopedic answer, cross-checked against all verified websites
   if (topWiki && topWiki.score >= 22) {
-    addSource(topWiki.title, topWiki.url);
+    addSource(`${topWiki.title} - Wikipedia`, topWiki.url);
 
     const blocks: string[] = [];
     blocks.push(`**${topWiki.title}**\n${topWiki.extract}`);
 
-    if (topNonWiki && !lowBandwidth) {
+    const deepExtra = multiWeb.deepReads[0];
+    if (deepExtra && !lowBandwidth) {
+      addSource(deepExtra.title, deepExtra.url);
+      const firstPara = deepExtra.extract.split('\n\n')[0] || deepExtra.extract;
+      blocks.push(`- **${deepExtra.domain}:** ${firstPara}`);
+    } else if (topNonWiki && !lowBandwidth) {
       addSource(topNonWiki.title, topNonWiki.url);
       blocks.push(`- **${topNonWiki.domain}:** ${topNonWiki.snippet}`);
     } else if (ddgHit && ddgHit.abstract && !topWiki.extract.includes(ddgHit.abstract.slice(0, 40))) {
@@ -1480,8 +1547,14 @@ export async function answerWithMetaAiSelfEngine(params: {
       }
     }
 
-    for (const h of chosenWiki.slice(1, 3)) {
+    for (const h of nonWikiWebHits) {
       addSource(h.title, h.url);
+    }
+    for (const h of webHits) {
+      addSource(h.title, h.url);
+    }
+    for (const h of chosenWiki.slice(1, 4)) {
+      addSource(`${h.title} - Wikipedia`, h.url);
     }
 
     let finalAnswer = blocks.join('\n\n');
@@ -1499,6 +1572,9 @@ export async function answerWithMetaAiSelfEngine(params: {
 
   if (ddgHit) {
     if (ddgHit.url) addSource(ddgHit.heading || topic, ddgHit.url);
+    for (const h of webHits) {
+      addSource(h.title, h.url);
+    }
     const lines: string[] = [];
     if (ddgHit.abstract) {
       lines.push(`**${ddgHit.heading || topic}**\n${ddgHit.abstract}`);
@@ -1522,10 +1598,10 @@ export async function answerWithMetaAiSelfEngine(params: {
   }
 
   const noMatchAnswers: Record<AppLanguage, string> = {
-    en: `I checked web sources for **"${topic}"** without finding a verified exact match. Try asking with clearer keywords, a country fact (*capital of Rwanda*), weather (*weather in Kigali*), currency (*100 USD to RWF*), or a calculation.`,
+    en: `I checked multiple web sources for **"${topic}"** without finding a verified exact match. Try asking with clearer keywords, a country fact (*capital of Rwanda*), weather (*weather in Kigali*), currency (*100 USD to RWF*), or a calculation.`,
     rw: `Nashakishije ku mbuga zitandukanye ku kijyanye na **"${topic}"** ariko sinabonye igisubizo gihuye neza. Gerageza ukoreshe amagambo asobanutse, amakuru y’igihugu (*Umurwa mukuru w’u Rwanda*), ikirere (*Ikirere cy’i Kigali*), ivunjisha (*100 USD to RWF*), cyangwa imibare.`,
     sw: `Nilitafuta kwenye tovuti mbalimbali kuhusu **"${topic}"** lakini sikupata jibu la moja kwa moja. Jaribu kuuliza kwa maneno yaliyo wazi zaidi, taarifa za nchi (*capital of Rwanda*), hali ya hewa (*weather in Kigali*), ubadilishaji fedha (*100 USD to RWF*), au hesabu.`,
-    fr: `J’ai vérifié les sources web pour **"${topic}"** sans trouver de correspondance exacte vérifiée. Essayez avec des mots-clés plus précis, une info sur un pays (*capitale du Rwanda*), la météo (*météo à Kigali*), une conversion (*100 USD to RWF*) ou un calcul.`,
+    fr: `J’ai vérifié plusieurs sources web pour **"${topic}"** sans trouver de correspondance exacte vérifiée. Essayez avec des mots-clés plus précis, une info sur un pays (*capitale du Rwanda*), la météo (*météo à Kigali*), une conversion (*100 USD to RWF*) ou un calcul.`,
   };
 
   return {

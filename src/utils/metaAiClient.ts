@@ -1,6 +1,6 @@
 import { AppLanguage } from '../types';
 import { isLowBandwidthConnection } from './networkSaver';
-import { answerWithMetaAiSelfEngine } from './metaAiSelfEngine';
+import { answerWithMetaAiSelfEngine, isVolatileLiveQuery } from './metaAiSelfEngine';
 
 export { isLowBandwidthConnection } from './networkSaver';
 
@@ -253,7 +253,7 @@ async function fetchCompactMetaAi({
     }
 
     const reqController = new AbortController();
-    const timeoutId = setTimeout(() => reqController.abort(new Error('REQUEST_TIMEOUT')), 20000);
+    const timeoutId = setTimeout(() => reqController.abort(new Error('REQUEST_TIMEOUT')), 10000);
     const onParentAbort = () => reqController.abort(signal?.reason);
     signal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -330,9 +330,10 @@ export async function streamMetaAiQuestion({
       text: item.text.slice(0, lowBandwidth ? 300 : 600),
     }));
 
-  const cacheKey = safeUserId ? buildClientCacheKey(safeUserId, language, cleanQuery, compactHistory) : '';
-  const emptyHistoryKey = safeUserId ? buildClientCacheKey(safeUserId, language, cleanQuery, []) : '';
-  const cached = safeUserId
+  const canUseCache = Boolean(safeUserId) && !isVolatileLiveQuery(cleanQuery);
+  const cacheKey = canUseCache ? buildClientCacheKey(safeUserId, language, cleanQuery, compactHistory) : '';
+  const emptyHistoryKey = canUseCache ? buildClientCacheKey(safeUserId, language, cleanQuery, []) : '';
+  const cached = canUseCache
     ? getCachedMetaAiAnswer(safeUserId, cacheKey) || getCachedMetaAiAnswer(safeUserId, emptyHistoryKey)
     : null;
   if (cached) {
@@ -356,7 +357,7 @@ export async function streamMetaAiQuestion({
         lowBandwidth: true,
         signal,
       });
-      if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
+      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
       onChunk(answer, answer);
       onDone(answer, sources);
     } catch {
@@ -370,7 +371,7 @@ export async function streamMetaAiQuestion({
           lowBandwidth: true,
           allowDuckDuckGo: false,
         });
-        if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
+        if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
         onChunk(selfRes.answer, selfRes.answer);
         onDone(selfRes.answer, selfRes.sources);
       } catch (selfErr: any) {
@@ -425,7 +426,7 @@ export async function streamMetaAiQuestion({
       const answer = typeof data.answer === 'string' ? data.answer.trim() : '';
       const sources = Array.isArray(data.sources) ? data.sources : [];
       if (!answer) throw new Error(data.error || 'No answer returned.');
-      if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
+      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
       onChunk(answer, answer);
       onDone(answer, sources);
       return;
@@ -464,7 +465,7 @@ export async function streamMetaAiQuestion({
         const finalAnswer =
           typeof evt.answer === 'string' && evt.answer.trim() ? evt.answer.trim() : accumulated.trim();
         const sources: MetaAiSource[] = Array.isArray(evt.sources) ? evt.sources : [];
-        if (finalAnswer && safeUserId) {
+        if (finalAnswer && canUseCache) {
           saveCachedMetaAiAnswer(safeUserId, cacheKey, finalAnswer, sources);
         }
         onDone(finalAnswer, sources);
@@ -497,7 +498,7 @@ export async function streamMetaAiQuestion({
 
     if (accumulated.trim().length > 0) {
       const finalAnswer = accumulated.trim();
-      if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, finalAnswer, []);
+      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, finalAnswer, []);
       onDone(finalAnswer, []);
       return;
     }
@@ -521,7 +522,7 @@ export async function streamMetaAiQuestion({
         lowBandwidth: isLowBandwidthConnection(),
         signal,
       });
-      if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
+      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
       onChunk(answer, answer);
       onDone(answer, sources);
     } catch {
@@ -534,7 +535,7 @@ export async function streamMetaAiQuestion({
           lowBandwidth: isLowBandwidthConnection(),
           allowDuckDuckGo: false,
         });
-        if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
+        if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
         onChunk(selfRes.answer, selfRes.answer);
         onDone(selfRes.answer, selfRes.sources);
       } catch (fallbackErr: any) {

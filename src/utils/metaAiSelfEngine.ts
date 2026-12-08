@@ -13,26 +13,44 @@ export interface SelfEngineResult {
 
 const CITY_TIMEZONES: Array<{ aliases: string[]; label: string; tz: string }> = [
   { aliases: ['kigali', 'rwanda'], label: 'Kigali, Rwanda', tz: 'Africa/Kigali' },
-  { aliases: ['nairobi', 'kenya'], label: 'Nairobi, Kenya', tz: 'Africa/Nairobi' },
-  { aliases: ['kampala', 'uganda'], label: 'Kampala, Uganda', tz: 'Africa/Kampala' },
-  { aliases: ['dar es salaam', 'tanzania', 'dodoma'], label: 'Dar es Salaam, Tanzania', tz: 'Africa/Dar_es_Salaam' },
+  { aliases: ['nairobi', 'kenya', 'mombasa'], label: 'Nairobi, Kenya', tz: 'Africa/Nairobi' },
+  { aliases: ['kampala', 'uganda', 'entebbe'], label: 'Kampala, Uganda', tz: 'Africa/Kampala' },
+  { aliases: ['dar es salaam', 'tanzania', 'dodoma', 'arusha', 'zanzibar'], label: 'Dar es Salaam, Tanzania', tz: 'Africa/Dar_es_Salaam' },
   { aliases: ['bujumbura', 'gitega', 'burundi'], label: 'Bujumbura, Burundi', tz: 'Africa/Bujumbura' },
   { aliases: ['kinshasa', 'congo', 'drc'], label: 'Kinshasa, DR Congo', tz: 'Africa/Kinshasa' },
+  { aliases: ['goma', 'lubumbashi', 'bukavu'], label: 'Lubumbashi, DR Congo', tz: 'Africa/Lubumbashi' },
+  { aliases: ['addis ababa', 'ethiopia'], label: 'Addis Ababa, Ethiopia', tz: 'Africa/Addis_Ababa' },
   { aliases: ['lagos', 'abuja', 'nigeria'], label: 'Lagos, Nigeria', tz: 'Africa/Lagos' },
-  { aliases: ['johannesburg', 'cape town', 'south africa'], label: 'Johannesburg, South Africa', tz: 'Africa/Johannesburg' },
+  { aliases: ['accra', 'ghana'], label: 'Accra, Ghana', tz: 'Africa/Accra' },
+  { aliases: ['johannesburg', 'cape town', 'pretoria', 'south africa'], label: 'Johannesburg, South Africa', tz: 'Africa/Johannesburg' },
   { aliases: ['cairo', 'egypt'], label: 'Cairo, Egypt', tz: 'Africa/Cairo' },
-  { aliases: ['london', 'uk', 'england', 'britain'], label: 'London, UK', tz: 'Europe/London' },
+  { aliases: ['casablanca', 'rabat', 'morocco'], label: 'Casablanca, Morocco', tz: 'Africa/Casablanca' },
+  { aliases: ['dakar', 'senegal'], label: 'Dakar, Senegal', tz: 'Africa/Dakar' },
+  { aliases: ['abidjan', 'ivory coast'], label: 'Abidjan, Côte d’Ivoire', tz: 'Africa/Abidjan' },
+  { aliases: ['london', 'uk', 'united kingdom', 'england', 'britain'], label: 'London, UK', tz: 'Europe/London' },
   { aliases: ['paris', 'france'], label: 'Paris, France', tz: 'Europe/Paris' },
-  { aliases: ['berlin', 'germany'], label: 'Berlin, Germany', tz: 'Europe/Berlin' },
+  { aliases: ['berlin', 'munich', 'germany'], label: 'Berlin, Germany', tz: 'Europe/Berlin' },
   { aliases: ['brussels', 'belgium'], label: 'Brussels, Belgium', tz: 'Europe/Brussels' },
-  { aliases: ['new york', 'nyc', 'washington', 'usa', 'america'], label: 'New York, USA', tz: 'America/New_York' },
-  { aliases: ['los angeles', 'california', 'san francisco'], label: 'Los Angeles, USA', tz: 'America/Los_Angeles' },
-  { aliases: ['toronto', 'canada'], label: 'Toronto, Canada', tz: 'America/Toronto' },
-  { aliases: ['dubai', 'uae'], label: 'Dubai, UAE', tz: 'Asia/Dubai' },
-  { aliases: ['tokyo', 'japan'], label: 'Tokyo, Japan', tz: 'Asia/Tokyo' },
+  { aliases: ['geneva', 'zurich', 'switzerland'], label: 'Zurich, Switzerland', tz: 'Europe/Zurich' },
+  { aliases: ['rome', 'milan', 'italy'], label: 'Rome, Italy', tz: 'Europe/Rome' },
+  { aliases: ['madrid', 'barcelona', 'spain'], label: 'Madrid, Spain', tz: 'Europe/Madrid' },
+  { aliases: ['amsterdam', 'netherlands'], label: 'Amsterdam, Netherlands', tz: 'Europe/Amsterdam' },
+  { aliases: ['new york', 'nyc', 'washington', 'boston', 'miami'], label: 'New York, USA', tz: 'America/New_York' },
+  { aliases: ['chicago', 'houston', 'dallas', 'texas'], label: 'Chicago, USA', tz: 'America/Chicago' },
+  { aliases: ['los angeles', 'california', 'san francisco', 'seattle'], label: 'Los Angeles, USA', tz: 'America/Los_Angeles' },
+  { aliases: ['toronto', 'montreal', 'ottawa', 'canada'], label: 'Toronto, Canada', tz: 'America/Toronto' },
+  { aliases: ['sao paulo', 'rio de janeiro', 'brazil'], label: 'São Paulo, Brazil', tz: 'America/Sao_Paulo' },
+  { aliases: ['dubai', 'abu dhabi', 'uae'], label: 'Dubai, UAE', tz: 'Asia/Dubai' },
+  { aliases: ['riyadh', 'jeddah', 'saudi arabia'], label: 'Riyadh, Saudi Arabia', tz: 'Asia/Riyadh' },
+  { aliases: ['doha', 'qatar'], label: 'Doha, Qatar', tz: 'Asia/Qatar' },
+  { aliases: ['istanbul', 'ankara', 'turkey'], label: 'Istanbul, Turkey', tz: 'Europe/Istanbul' },
+  { aliases: ['tokyo', 'osaka', 'japan'], label: 'Tokyo, Japan', tz: 'Asia/Tokyo' },
+  { aliases: ['seoul', 'korea', 'south korea'], label: 'Seoul, South Korea', tz: 'Asia/Seoul' },
   { aliases: ['beijing', 'shanghai', 'china'], label: 'Beijing, China', tz: 'Asia/Shanghai' },
-  { aliases: ['delhi', 'mumbai', 'india'], label: 'New Delhi, India', tz: 'Asia/Kolkata' },
-  { aliases: ['sydney', 'australia'], label: 'Sydney, Australia', tz: 'Australia/Sydney' },
+  { aliases: ['singapore'], label: 'Singapore', tz: 'Asia/Singapore' },
+  { aliases: ['delhi', 'new delhi', 'mumbai', 'bangalore', 'india'], label: 'New Delhi, India', tz: 'Asia/Kolkata' },
+  { aliases: ['sydney', 'melbourne', 'australia'], label: 'Sydney, Australia', tz: 'Australia/Sydney' },
+  { aliases: ['auckland', 'new zealand'], label: 'Auckland, New Zealand', tz: 'Pacific/Auckland' },
 ];
 
 const LOCALE_MAP: Record<AppLanguage, string> = {
@@ -65,7 +83,37 @@ function describeWeatherCode(code: number, lang: AppLanguage): string {
   return WEATHER_CODE_LABELS[2][lang];
 }
 
-// Safe arithmetic evaluator without eval/Function
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasWord(text: string, phrase: string): boolean {
+  const re = new RegExp(`\\b${escapeRegex(phrase)}\\b`, 'i');
+  return re.test(text);
+}
+
+/**
+ * Returns true if the query asks for time-sensitive live telemetry (time, date, weather, FX rate, news),
+ * which must NEVER be served from stale persistent cache.
+ */
+export function isVolatileLiveQuery(query: string): boolean {
+  return /\b(what time|current time|time in|time now|isaha|amasaha|saa ngapi|quelle heure|date today|today'?s date|weather|forecast|temperature|ikirere|ubushyuhe|hali ya hewa|météo|usd|rwf|eur|kes|ugx|tzs|gbp|exchange rate|today|right now|latest|live)\b/i.test(
+    query
+  );
+}
+
+function formatNumberClean(val: number): string {
+  if (!Number.isFinite(val)) return String(val);
+  const rounded = Math.round(val * 1_000_000) / 1_000_000;
+  if (Number.isInteger(rounded)) {
+    return rounded.toLocaleString('en-US');
+  }
+  const [intPart, decPart] = String(rounded).split('.');
+  const formattedInt = Number(intPart).toLocaleString('en-US');
+  return decPart ? `${formattedInt}.${decPart}` : formattedInt;
+}
+
+// Safe recursive-descent arithmetic evaluator (no eval/Function)
 function evaluateSafeMath(raw: string): number | null {
   let expr = raw
     .trim()
@@ -75,34 +123,81 @@ function evaluateSafeMath(raw: string): number | null {
     .replace(/−/g, '-')
     .replace(/,/g, '');
 
-  // Handle "X% of Y"
-  const pctOfMatch = expr.match(/(-?\d+(?:\.\d+)?)\s*%\s*(?:of|ya|de|wa)\s*(-?\d+(?:\.\d+)?)/i);
+  const hasExplicitMathPrefix =
+    /^(?:can you\s+|please\s+|could you\s+)?(?:what\s+is|calculate|compute|solve|eval|evaluate|combien\s+fait|combien\s+font|calcule|hesabu|ni\s+angahe|bara)\b/i.test(
+      expr
+    );
+
+  // Strip natural wrappers anywhere at start/end
+  expr = expr
+    .replace(/^(?:can you\s+|please\s+|could you\s+|tell me\s+)+/i, '')
+    .replace(
+      /^(?:what\s+is|calculate|compute|solve|eval|evaluate|combien\s+fait|combien\s+font|calcule|hesabu|ni\s+angahe|bara)\s+/i,
+      ''
+    )
+    .replace(/\s*(?:please|merci|murakoze|asante|[=?])+$/gi, '')
+    .trim();
+
+  // Natural word percentages: "15% of 200", "20% off 150", "increase 150 by 20%", "decrease 150 by 20%"
+  const pctOfMatch = expr.match(/^(-?\d+(?:\.\d+)?)\s*%\s*(?:of|ya|de|wa)\s*(-?\d+(?:\.\d+)?)$/i);
   if (pctOfMatch) {
     const p = Number(pctOfMatch[1]);
     const base = Number(pctOfMatch[2]);
     if (Number.isFinite(p) && Number.isFinite(base)) {
-      return Math.round((p / 100) * base * 1_000_000) / 1_000_000;
+      return Math.round((p / 100) * base * 1_000_000_000) / 1_000_000_000;
     }
   }
 
-  // Strip natural prefixes like "what is", "calculate", "solve", "="
-  expr = expr
-    .replace(/^(?:what\s+is|calculate|compute|solve|eval|evaluate|combien\s+fait|calcule|hesabu|ni\s+angahe|bara)\s+/i, '')
-    .replace(/[=?]+$/g, '')
-    .trim();
+  const pctOffMatch = expr.match(/^(-?\d+(?:\.\d+)?)\s*%\s*(?:off|discount\s+on)\s*(-?\d+(?:\.\d+)?)$/i);
+  if (pctOffMatch) {
+    const p = Number(pctOffMatch[1]);
+    const base = Number(pctOffMatch[2]);
+    if (Number.isFinite(p) && Number.isFinite(base)) {
+      return Math.round(base * (1 - p / 100) * 1_000_000_000) / 1_000_000_000;
+    }
+  }
 
-  // Support sqrt(n)
-  expr = expr.replace(/sqrt\(\s*([^()]+)\s*\)/gi, (_, inner) => {
-    const val = evaluateSafeMath(inner);
-    return val !== null && val >= 0 ? String(Math.sqrt(val)) : 'NaN';
-  });
+  const incDecMatch = expr.match(/^(increase|decrease)\s+(-?\d+(?:\.\d+)?)\s+by\s+(-?\d+(?:\.\d+)?)\s*%$/i);
+  if (incDecMatch) {
+    const dir = incDecMatch[1].toLowerCase() === 'increase' ? 1 : -1;
+    const base = Number(incDecMatch[2]);
+    const p = Number(incDecMatch[3]);
+    if (Number.isFinite(base) && Number.isFinite(p)) {
+      return Math.round(base * (1 + (dir * p) / 100) * 1_000_000_000) / 1_000_000_000;
+    }
+  }
+
+  // Require at least one mathematical operator or function so bare years like "2026" aren't echoed
+  const hasMathSymbol = /[+\-*/^%]|\bsqrt\s*\(|\babs\s*\(/i.test(expr);
+  if (!hasMathSymbol && !hasExplicitMathPrefix) {
+    return null;
+  }
+  if (!hasMathSymbol && /^\d+(?:\.\d+)?$/.test(expr)) {
+    return null;
+  }
+
+  // Support sqrt(n) and abs(n)
+  for (let pass = 0; pass < 3; pass++) {
+    expr = expr.replace(/sqrt\(\s*([^()]+)\s*\)/gi, (_, inner) => {
+      const val = evaluateSafeMath(inner);
+      return val !== null && val >= 0 ? String(Math.sqrt(val)) : 'NaN';
+    });
+    expr = expr.replace(/abs\(\s*([^()]+)\s*\)/gi, (_, inner) => {
+      const val = evaluateSafeMath(inner);
+      return val !== null ? String(Math.abs(val)) : 'NaN';
+    });
+  }
 
   if (!/^[0-9+\-*/().\s^%]+$/.test(expr) || !/\d/.test(expr)) {
     return null;
   }
 
-  // Convert trailing percentages like 50% -> (50/100)
-  expr = expr.replace(/(\d+(?:\.\d+)?)%/g, '($1/100)');
+  // Support implicit multiplication like 2(3+4) and (2+3)(4+5)
+  expr = expr
+    .replace(/(\d)\s*\(/g, '$1*(')
+    .replace(/\)\s*(\d)/g, ')*$1')
+    .replace(/\)\s*\(/g, ')*(')
+    .replace(/(\d+(?:\.\d+)?)%/g, '($1/100)');
 
   let pos = 0;
   const skipWs = () => {
@@ -187,16 +282,156 @@ function evaluateSafeMath(raw: string): number | null {
   return Math.round(result * 1_000_000_000) / 1_000_000_000;
 }
 
+interface UnitDef {
+  category: 'length' | 'mass' | 'volume' | 'data' | 'time';
+  factorToBase: number;
+  label: string;
+}
+
+const UNIT_DEFS: Record<string, UnitDef> = {
+  mm: { category: 'length', factorToBase: 0.001, label: 'mm' },
+  millimeter: { category: 'length', factorToBase: 0.001, label: 'mm' },
+  millimeters: { category: 'length', factorToBase: 0.001, label: 'mm' },
+  cm: { category: 'length', factorToBase: 0.01, label: 'cm' },
+  centimeter: { category: 'length', factorToBase: 0.01, label: 'cm' },
+  centimeters: { category: 'length', factorToBase: 0.01, label: 'cm' },
+  m: { category: 'length', factorToBase: 1, label: 'm' },
+  meter: { category: 'length', factorToBase: 1, label: 'm' },
+  meters: { category: 'length', factorToBase: 1, label: 'm' },
+  metre: { category: 'length', factorToBase: 1, label: 'm' },
+  metres: { category: 'length', factorToBase: 1, label: 'm' },
+  km: { category: 'length', factorToBase: 1000, label: 'km' },
+  kilometer: { category: 'length', factorToBase: 1000, label: 'km' },
+  kilometers: { category: 'length', factorToBase: 1000, label: 'km' },
+  kilometre: { category: 'length', factorToBase: 1000, label: 'km' },
+  kilometres: { category: 'length', factorToBase: 1000, label: 'km' },
+  mi: { category: 'length', factorToBase: 1609.344, label: 'miles' },
+  mile: { category: 'length', factorToBase: 1609.344, label: 'miles' },
+  miles: { category: 'length', factorToBase: 1609.344, label: 'miles' },
+  ft: { category: 'length', factorToBase: 0.3048, label: 'ft' },
+  foot: { category: 'length', factorToBase: 0.3048, label: 'ft' },
+  feet: { category: 'length', factorToBase: 0.3048, label: 'ft' },
+  in: { category: 'length', factorToBase: 0.0254, label: 'in' },
+  inch: { category: 'length', factorToBase: 0.0254, label: 'inches' },
+  inches: { category: 'length', factorToBase: 0.0254, label: 'inches' },
+  yd: { category: 'length', factorToBase: 0.9144, label: 'yards' },
+  yard: { category: 'length', factorToBase: 0.9144, label: 'yards' },
+  yards: { category: 'length', factorToBase: 0.9144, label: 'yards' },
+
+  mg: { category: 'mass', factorToBase: 0.001, label: 'mg' },
+  g: { category: 'mass', factorToBase: 1, label: 'g' },
+  gram: { category: 'mass', factorToBase: 1, label: 'g' },
+  grams: { category: 'mass', factorToBase: 1, label: 'g' },
+  kg: { category: 'mass', factorToBase: 1000, label: 'kg' },
+  kilogram: { category: 'mass', factorToBase: 1000, label: 'kg' },
+  kilograms: { category: 'mass', factorToBase: 1000, label: 'kg' },
+  lb: { category: 'mass', factorToBase: 453.59237, label: 'lbs' },
+  lbs: { category: 'mass', factorToBase: 453.59237, label: 'lbs' },
+  pound: { category: 'mass', factorToBase: 453.59237, label: 'lbs' },
+  pounds: { category: 'mass', factorToBase: 453.59237, label: 'lbs' },
+  oz: { category: 'mass', factorToBase: 28.349523125, label: 'oz' },
+  ounce: { category: 'mass', factorToBase: 28.349523125, label: 'oz' },
+  ounces: { category: 'mass', factorToBase: 28.349523125, label: 'oz' },
+  ton: { category: 'mass', factorToBase: 1_000_000, label: 'tonnes' },
+  tonne: { category: 'mass', factorToBase: 1_000_000, label: 'tonnes' },
+  tonnes: { category: 'mass', factorToBase: 1_000_000, label: 'tonnes' },
+
+  ml: { category: 'volume', factorToBase: 0.001, label: 'ml' },
+  l: { category: 'volume', factorToBase: 1, label: 'L' },
+  liter: { category: 'volume', factorToBase: 1, label: 'L' },
+  liters: { category: 'volume', factorToBase: 1, label: 'L' },
+  litre: { category: 'volume', factorToBase: 1, label: 'L' },
+  litres: { category: 'volume', factorToBase: 1, label: 'L' },
+  gal: { category: 'volume', factorToBase: 3.785411784, label: 'gallons' },
+  gallon: { category: 'volume', factorToBase: 3.785411784, label: 'gallons' },
+  gallons: { category: 'volume', factorToBase: 3.785411784, label: 'gallons' },
+
+  kb: { category: 'data', factorToBase: 1 / 1024, label: 'KB' },
+  mb: { category: 'data', factorToBase: 1, label: 'MB' },
+  gb: { category: 'data', factorToBase: 1024, label: 'GB' },
+  tb: { category: 'data', factorToBase: 1024 * 1024, label: 'TB' },
+
+  s: { category: 'time', factorToBase: 1, label: 'seconds' },
+  sec: { category: 'time', factorToBase: 1, label: 'seconds' },
+  second: { category: 'time', factorToBase: 1, label: 'seconds' },
+  seconds: { category: 'time', factorToBase: 1, label: 'seconds' },
+  min: { category: 'time', factorToBase: 60, label: 'minutes' },
+  minute: { category: 'time', factorToBase: 60, label: 'minutes' },
+  minutes: { category: 'time', factorToBase: 60, label: 'minutes' },
+  h: { category: 'time', factorToBase: 3600, label: 'hours' },
+  hr: { category: 'time', factorToBase: 3600, label: 'hours' },
+  hrs: { category: 'time', factorToBase: 3600, label: 'hours' },
+  hour: { category: 'time', factorToBase: 3600, label: 'hours' },
+  hours: { category: 'time', factorToBase: 3600, label: 'hours' },
+  day: { category: 'time', factorToBase: 86400, label: 'days' },
+  days: { category: 'time', factorToBase: 86400, label: 'days' },
+  week: { category: 'time', factorToBase: 604800, label: 'weeks' },
+  weeks: { category: 'time', factorToBase: 604800, label: 'weeks' },
+};
+
+function normalizeTempUnit(raw: string): 'C' | 'F' | 'K' | null {
+  const clean = raw.replace(/°/g, '').trim().toLowerCase();
+  if (clean === 'c' || clean === 'celsius' || clean === 'centigrade') return 'C';
+  if (clean === 'f' || clean === 'fahrenheit') return 'F';
+  if (clean === 'k' || clean === 'kelvin') return 'K';
+  return null;
+}
+
+function tryUnitConversion(query: string, lang: AppLanguage): SelfEngineResult | null {
+  const m = query.match(
+    /(?:convert\s+|hindura\s+|badilisha\s+|convertir\s+)?(-?\d+(?:\.\d+)?)\s*°?\s*([A-Za-z]+)\s+(?:to|in|into|en|kwa|mu)\s+°?\s*([A-Za-z]+)/i
+  );
+  if (!m) return null;
+
+  const amount = Number(m[1]);
+  if (!Number.isFinite(amount)) return null;
+
+  const fromTemp = normalizeTempUnit(m[2]);
+  const toTemp = normalizeTempUnit(m[3]);
+  if (fromTemp && toTemp) {
+    let celsius = amount;
+    if (fromTemp === 'F') celsius = ((amount - 32) * 5) / 9;
+    if (fromTemp === 'K') celsius = amount - 273.15;
+
+    let out = celsius;
+    if (toTemp === 'F') out = (celsius * 9) / 5 + 32;
+    if (toTemp === 'K') out = celsius + 273.15;
+
+    const label: Record<AppLanguage, string> = {
+      en: `**Conversion:** ${formatNumberClean(amount)}°${fromTemp} = **${formatNumberClean(out)}°${toTemp}**`,
+      rw: `**Ihinduka:** ${formatNumberClean(amount)}°${fromTemp} = **${formatNumberClean(out)}°${toTemp}**`,
+      sw: `**Ubadilishaji:** ${formatNumberClean(amount)}°${fromTemp} = **${formatNumberClean(out)}°${toTemp}**`,
+      fr: `**Conversion :** ${formatNumberClean(amount)}°${fromTemp} = **${formatNumberClean(out)}°${toTemp}**`,
+    };
+    return { answer: label[lang], sources: [], engine: 'self-local' };
+  }
+
+  const fromUnit = UNIT_DEFS[m[2].toLowerCase()];
+  const toUnit = UNIT_DEFS[m[3].toLowerCase()];
+  if (!fromUnit || !toUnit || fromUnit.category !== toUnit.category) return null;
+
+  const converted = (amount * fromUnit.factorToBase) / toUnit.factorToBase;
+  const label: Record<AppLanguage, string> = {
+    en: `**Conversion:** ${formatNumberClean(amount)} ${fromUnit.label} = **${formatNumberClean(converted)} ${toUnit.label}**`,
+    rw: `**Ihinduka:** ${formatNumberClean(amount)} ${fromUnit.label} = **${formatNumberClean(converted)} ${toUnit.label}**`,
+    sw: `**Ubadilishaji:** ${formatNumberClean(amount)} ${fromUnit.label} = **${formatNumberClean(converted)} ${toUnit.label}**`,
+    fr: `**Conversion :** ${formatNumberClean(amount)} ${fromUnit.label} = **${formatNumberClean(converted)} ${toUnit.label}**`,
+  };
+  return { answer: label[lang], sources: [], engine: 'self-local' };
+}
+
 function tryInstantLocalAnswer(query: string, lang: AppLanguage): SelfEngineResult | null {
   const q = query.trim();
   const lower = q.toLowerCase().replace(/[!?.,]+$/g, '').trim();
 
-  // 1. Math expressions
+  // 1. Unit conversions (deterministic exact math)
+  const unitConv = tryUnitConversion(q, lang);
+  if (unitConv) return unitConv;
+
+  // 2. Math expressions (deterministic recursive-descent parser)
   const mathResult = evaluateSafeMath(q);
   if (mathResult !== null) {
-    const formatted = Number.isInteger(mathResult)
-      ? mathResult.toLocaleString('en-US')
-      : String(mathResult);
+    const formatted = formatNumberClean(mathResult);
     const answers: Record<AppLanguage, string> = {
       en: `**Result:** ${formatted}`,
       rw: `**Igisubizo:** ${formatted}`,
@@ -206,15 +441,15 @@ function tryInstantLocalAnswer(query: string, lang: AppLanguage): SelfEngineResu
     return { answer: answers[lang], sources: [], engine: 'self-local' };
   }
 
-  // 2. Greetings & Identity
+  // 3. Greetings & Identity
   const greetingPattern =
     /^(hi|hello|hey|good morning|good afternoon|good evening|muraho|mwaramutse|mwiriwe|amakuru|habari|jambo|mambo|sasa|hujambo|bonjour|salut|bonsoir|coucou)(\s+(meta\s*ai|ai|there|friend))?$/i;
   if (greetingPattern.test(lower)) {
     const answers: Record<AppLanguage, string> = {
-      en: 'Hello! I am **Meta AI** inside Elie Chat. Ask me about world facts, people, places, science, weather, time zones, math, or how to use Elie Chat — I work even on low internet without requiring an API key.',
-      rw: 'Muraho! Ndi **Meta AI** muri Elie Chat. Mbaza ku makuru yo ku isi, abantu, ahantu, ubumenyi, ikirere, amasaha, imibare, cyangwa uko bakoresha Elie Chat — nkora neza no kuri interineti nke nta API key ikenewe.',
-      sw: 'Habari! Mimi ni **Meta AI** ndani ya Elie Chat. Niulize kuhusu taarifa za dunia, watu, maeneo, sayansi, hali ya hewa, saa za dunia, hesabu, au matumizi ya Elie Chat — ninafanya kazi hata kwenye mtandao mdogo bila kuhitaji API key.',
-      fr: 'Bonjour ! Je suis **Meta AI** dans Elie Chat. Posez-moi des questions sur le monde, les sciences, la météo, l’heure, les calculs ou Elie Chat — je fonctionne même avec une faible connexion et sans clé API.',
+      en: 'Hello! I am **Meta AI** inside Elie Chat. Ask me about world facts, countries, people, science, live weather, currency rates, world time zones, unit conversions, math, or how to use Elie Chat.',
+      rw: 'Muraho! Ndi **Meta AI** muri Elie Chat. Mbaza ku makuru yo ku isi, ibihugu, abantu, ubumenyi, ikirere, ivunjisha, amasaha ku isi, ihindura ry’ibipimo, imibare, cyangwa uko bakoresha Elie Chat.',
+      sw: 'Habari! Mimi ni **Meta AI** ndani ya Elie Chat. Niulize kuhusu taarifa za dunia, nchi, watu, sayansi, hali ya hewa, viwango vya fedha, saa za dunia, hesabu, au matumizi ya Elie Chat.',
+      fr: 'Bonjour ! Je suis **Meta AI** dans Elie Chat. Posez-moi des questions sur le monde, les pays, les sciences, la météo, les taux de change, l’heure, les conversions, les calculs ou Elie Chat.',
     };
     return { answer: answers[lang], sources: [], engine: 'self-local' };
   }
@@ -222,10 +457,10 @@ function tryInstantLocalAnswer(query: string, lang: AppLanguage): SelfEngineResu
   const thanksPattern = /^(thanks|thank you|thx|murakoze|urakoze|asante|asanteni|merci|merci beaucoup)$/i;
   if (thanksPattern.test(lower)) {
     const answers: Record<AppLanguage, string> = {
-      en: 'You’re welcome! Let me know anytime you need quick information.',
-      rw: 'Murakoze namwe! Umbaze igihe cyose ukeneye amakuru yihuse.',
-      sw: 'Karibu sana! Niulize wakati wowote unapohitaji taarifa za haraka.',
-      fr: 'Avec plaisir ! N’hésitez pas si vous avez besoin d’autres informations.',
+      en: 'You’re welcome! Let me know anytime you need accurate information.',
+      rw: 'Murakoze namwe! Umbaze igihe cyose ukeneye amakuru yizewe.',
+      sw: 'Karibu sana! Niulize wakati wowote unapohitaji taarifa sahihi.',
+      fr: 'Avec plaisir ! N’hésitez pas si vous avez besoin d’informations précises.',
     };
     return { answer: answers[lang], sources: [], engine: 'self-local' };
   }
@@ -234,31 +469,45 @@ function tryInstantLocalAnswer(query: string, lang: AppLanguage): SelfEngineResu
     /^(who are you|what are you|what can you do|uri nde|ukora iki|wewe ni nani|unafanya nini|qui es[- ]tu|que peux[- ]tu faire)$/i;
   if (identityPattern.test(lower)) {
     const answers: Record<AppLanguage, string> = {
-      en: 'I am **Meta AI** inside Elie Chat — your private assistant. Only you can see your Meta AI questions and answers.\n\n- **Topics:** History, countries, science, technology, biographies, definitions\n- **Live utilities:** Weather by city, world time zones, and math calculations\n- **Languages:** English, Kinyarwanda, Swahili, and French',
-      rw: 'Ndi **Meta AI** yo muri Elie Chat — umufasha wawe wihariye. Wowe wenyine ni wowe ubona ibyo wabajije.\n\n- **Ibyo nsubiza:** Amateka, ibihugu, ubumenyi, ikoranabuhanga, ibisobanuro\n- **Ibindi:** Ikirere cy’umujyi, amasaha ku isi, n’imibare\n- **Indimi:** Ikinyarwanda, Icyongereza, Igiswahili, n’Igifaransa',
-      sw: 'Mimi ni **Meta AI** ndani ya Elie Chat — msaidizi wako wa faragha. Ni wewe pekee unayeona maswali na majibu yako.\n\n- **Mada:** Historia, nchi, sayansi, teknolojia, maelezo ya maneno\n- **Huduma:** Hali ya hewa ya miji, saa za dunia, na hesabu\n- **Lugha:** Kiswahili, Kinyarwanda, Kiingereza, na Kifaransa',
-      fr: 'Je suis **Meta AI** dans Elie Chat — votre assistant privé. Vous seul voyez vos questions et réponses.\n\n- **Sujets :** Histoire, pays, sciences, technologie, définitions\n- **Outils :** Météo par ville, fuseaux horaires et calculs\n- **Langues :** Français, Kinyarwanda, Swahili et Anglais',
+      en: 'I am **Meta AI** inside Elie Chat — your private assistant. Only you can see your Meta AI questions and answers.\n\n- **Verified Facts:** Capitals, leaders, populations, currencies, science, history & definitions\n- **Live Utilities:** City weather, live currency exchange, world time zones, unit conversions & math\n- **Languages:** English, Kinyarwanda, Swahili, and French',
+      rw: 'Ndi **Meta AI** yo muri Elie Chat — umufasha wawe wihariye. Wowe wenyine ni wowe ubona ibyo wabajije.\n\n- **Amakuru yizewe:** Imirwa mikuru, abayobozi, umubare w’abaturage, amafaranga, ubumenyi n’ibisobanuro\n- **Ibindi byihuse:** Ikirere, ivunjisha, amasaha ku isi, ihindura ry’ibipimo n’imibare\n- **Indimi:** Ikinyarwanda, Icyongereza, Igiswahili, n’Igifaransa',
+      sw: 'Mimi ni **Meta AI** ndani ya Elie Chat — msaidizi wako wa faragha. Ni wewe pekee unayeona maswali na majibu yako.\n\n- **Taarifa Sahihi:** Miji mikuu, viongozi, idadi ya watu, sarafu, sayansi, historia na maelezo\n- **Huduma za Moja kwa Moja:** Hali ya hewa, ubadilishaji wa fedha, saa za dunia na hesabu\n- **Lugha:** Kiswahili, Kinyarwanda, Kiingereza, na Kifaransa',
+      fr: 'Je suis **Meta AI** dans Elie Chat — votre assistant privé. Vous seul voyez vos questions et réponses.\n\n- **Faits vérifiés :** Capitales, dirigeants, populations, devises, sciences, histoire et définitions\n- **Outils en direct :** Météo, taux de change, fuseaux horaires, conversions et calculs\n- **Langues :** Français, Kinyarwanda, Swahili et Anglais',
     };
     return { answer: answers[lang], sources: [], engine: 'self-local' };
   }
 
-  // 3. Date & Time / World Clock
+  // 4. Date & Time / World Clock (with word boundaries + guard against philosophy/physics of "time")
+  const isConceptualTimeQuestion =
+    /\b(history of time|theory of time|what is time|physics|relativity|space[- ]time)\b/i.test(lower);
   const isTimeOrDateQuery =
-    /\b(what time|current time|time in|date today|today'?s date|what day is it|isaha|amasaha|saa ngapi|tarehe|quelle heure|quel jour|date d'aujourd'hui)\b/i.test(
+    !isConceptualTimeQuestion &&
+    /\b(what time|current time|time in|time right now|time now|date today|today'?s date|what day is it|isaha|amasaha|saa ngapi|tarehe ya leo|quelle heure|quel jour sommes|date d'aujourd'hui)\b/i.test(
       lower
     );
+
   if (isTimeOrDateQuery) {
     const matchedCity = CITY_TIMEZONES.find((c) =>
-      c.aliases.some((alias) => lower.includes(alias))
+      c.aliases.some((alias) => hasWord(lower, alias))
     );
     const now = new Date();
     const locale = LOCALE_MAP[lang] || 'en-US';
     const targetTz = matchedCity?.tz;
-    const formatted = new Intl.DateTimeFormat(locale, {
-      dateStyle: 'full',
-      timeStyle: 'short',
-      ...(targetTz ? { timeZone: targetTz } : {}),
-    }).format(now);
+
+    let formatted: string;
+    try {
+      formatted = new Intl.DateTimeFormat(locale, {
+        dateStyle: 'full',
+        timeStyle: 'short',
+        ...(targetTz ? { timeZone: targetTz } : {}),
+      }).format(now);
+    } catch {
+      formatted = new Intl.DateTimeFormat('en-US', {
+        dateStyle: 'full',
+        timeStyle: 'short',
+        ...(targetTz ? { timeZone: targetTz } : {}),
+      }).format(now);
+    }
 
     const label = matchedCity ? matchedCity.label : 'Local Time';
     const answers: Record<AppLanguage, string> = {
@@ -270,7 +519,7 @@ function tryInstantLocalAnswer(query: string, lang: AppLanguage): SelfEngineResu
     return { answer: answers[lang], sources: [], engine: 'self-local' };
   }
 
-  // 4. Elie Chat App Help
+  // 5. Elie Chat App Help
   const isAppHelp =
     /(elie chat|video call|voice call|add contact|@username|low data|meta ai|language|kinyarwanda|swahili)/i.test(
       lower
@@ -288,22 +537,525 @@ function tryInstantLocalAnswer(query: string, lang: AppLanguage): SelfEngineResu
   return null;
 }
 
-function extractCleanTopic(rawQuery: string, history: Array<{ role: string; text: string }> = []): string {
-  let topic = rawQuery.trim();
+async function fetchJsonWithTimeout(url: string, timeoutMs = 4500): Promise<any | null> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Api-User-Agent': 'ElieChatMetaAI/1.0 (https://elie-chat-delta.vercel.app)',
+  };
+  if (typeof window === 'undefined') {
+    headers['User-Agent'] = 'ElieChatMetaAI/1.0 (https://elie-chat-delta.vercel.app)';
+  }
 
-  // Strip common question wrappers (leading and trailing) in EN / FR / SW / RW
-  topic = topic
-    .replace(/[?!.]+$/g, '')
-    .replace(
-      /^(?:can you\s+|please\s+|could you\s+|tell me\s+|explain\s+|search\s+|find\s+|what is\s+|what are\s+|what was\s+|who is\s+|who was\s+|where is\s+|when was\s+|why is\s+|how does\s+|how do\s+|how to\s+|define\s+|meaning of\s+|qu'est-ce que\s+|qui est\s+|où est\s+|parle-moi de\s+|explique\s+|ni iki\s+|ni nde\s+|sobanura\s+|mbwira ku\s+|ni nini\s+|nani ni\s+|eleza\s+|nieleze kuhusu\s+)/i,
-      ''
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        signal: ctl.signal,
+        headers,
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+      if (attempt < 2 && (res.status === 429 || res.status >= 502)) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      return null;
+    } catch {
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 250));
+        continue;
+      }
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+const CURRENCY_ALIASES: Record<string, string> = {
+  usd: 'USD', dollar: 'USD', dollars: 'USD',
+  rwf: 'RWF', frw: 'RWF',
+  eur: 'EUR', euro: 'EUR', euros: 'EUR',
+  gbp: 'GBP', pound: 'GBP', pounds: 'GBP',
+  kes: 'KES', ksh: 'KES',
+  ugx: 'UGX', ush: 'UGX',
+  tzs: 'TZS', tsh: 'TZS',
+  bif: 'BIF',
+  cdf: 'CDF',
+  zar: 'ZAR', rand: 'ZAR',
+  ngn: 'NGN', naira: 'NGN',
+  ghs: 'GHS', cedi: 'GHS',
+  cad: 'CAD', aud: 'AUD', jpy: 'JPY', cny: 'CNY', inr: 'INR', aed: 'AED', chf: 'CHF',
+};
+
+async function tryCurrencyConversion(query: string, lang: AppLanguage): Promise<SelfEngineResult | null> {
+  const m = query.match(
+    /(?:convert\s+|how\s+much\s+is\s+|hindura\s+|badilisha\s+)?(\d+(?:,\d{3})*(?:\.\d+)?)\s*([A-Za-z]{3,10})\s+(?:to|in|into|mu|kwa|en)\s+([A-Za-z]{3,10})/i
+  );
+  if (!m) return null;
+
+  const amount = Number(m[1].replace(/,/g, ''));
+  const fromCode = CURRENCY_ALIASES[m[2].toLowerCase()];
+  const toCode = CURRENCY_ALIASES[m[3].toLowerCase()];
+  if (!Number.isFinite(amount) || !fromCode || !toCode) return null;
+
+  if (fromCode === toCode) {
+    return {
+      answer: `${formatNumberClean(amount)} ${fromCode} = **${formatNumberClean(amount)} ${toCode}**`,
+      sources: [],
+      engine: 'self-local',
+    };
+  }
+
+  const fxData = await fetchJsonWithTimeout(`https://open.er-api.com/v6/latest/${fromCode}`, 4500);
+  const rate = fxData?.rates?.[toCode];
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) return null;
+
+  const result = amount * rate;
+  const formattedResult = formatNumberClean(Math.round(result * 100) / 100);
+  const formattedRate = formatNumberClean(Math.round(rate * 10000) / 10000);
+
+  const answers: Record<AppLanguage, string> = {
+    en: `**Live Exchange Rate:** ${formatNumberClean(amount)} ${fromCode} = **${formattedResult} ${toCode}**\n- **Rate:** 1 ${fromCode} = ${formattedRate} ${toCode}`,
+    rw: `**Ivunjisha rya none:** ${formatNumberClean(amount)} ${fromCode} = **${formattedResult} ${toCode}**\n- **Igipimo:** 1 ${fromCode} = ${formattedRate} ${toCode}`,
+    sw: `**Kiwango cha Fedha cha Sasa:** ${formatNumberClean(amount)} ${fromCode} = **${formattedResult} ${toCode}**\n- **Kiwango:** 1 ${fromCode} = ${formattedRate} ${toCode}`,
+    fr: `**Taux de change en direct :** ${formatNumberClean(amount)} ${fromCode} = **${formattedResult} ${toCode}**\n- **Taux :** 1 ${fromCode} = ${formattedRate} ${toCode}`,
+  };
+
+  return {
+    answer: answers[lang],
+    sources: [{ title: `ExchangeRate-API (${fromCode}/${toCode})`, uri: 'https://www.exchangerate-api.com/' }],
+    engine: 'self-knowledge',
+  };
+}
+
+async function tryLiveWeather(query: string, lang: AppLanguage): Promise<SelfEngineResult | null> {
+  // Never hijack scientific/general questions like "What is climate change?" or "Why does rain happen?"
+  if (
+    /\b(what is|why does|how does|what causes|climate change|global warming|acid rain|rain\s*forest|weathering|definition|meaning)\b/i.test(
+      query
     )
-    .replace(
-      /\s+(?:ni\s+nini|ni\s+iki|ni\s+nde|c'est\s+quoi|qu'est-ce\s+que\s+c'est|what\s+is\s+it|meaning|definition|explained)$/i,
-      ''
-    )
-    .replace(/^(?:the|a|an|le|la|les|l'|un|une|des|about|kuhusu|ku)\s+/i, '')
+  ) {
+    return null;
+  }
+
+  const weatherMatch =
+    query.match(
+      /(?:weather|forecast|temperature|is it raining|ikirere|ubushyuhe|hali ya hewa|joto|météo|température)\s+(?:in|at|for|of|i|ya|muri|kwa|à|en|au)\s+([A-Za-zÀ-ÿ\s-]{2,40})/i
+    ) ||
+    query.match(
+      /^([A-Za-zÀ-ÿ\s-]{2,35})\s+(?:weather|forecast|météo|hali ya hewa|ikirere)\b/i
+    );
+
+  if (!weatherMatch) return null;
+
+  const cityRaw = weatherMatch[1]
+    .replace(/\b(today|now|right now|tomorrow|currently|this week|ubu|leo|aujourd'hui|maintenant|please)\b/gi, '')
     .trim();
+  if (!cityRaw || cityRaw.length < 2) return null;
+
+  const geo = await fetchJsonWithTimeout(
+    `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cityRaw)}&count=3&language=${lang === 'fr' ? 'fr' : 'en'}&format=json`,
+    4500
+  );
+  const results = Array.isArray(geo?.results) ? geo.results : [];
+  if (results.length === 0) return null;
+
+  // Prefer larger populated city matching query
+  results.sort((a: any, b: any) => (b.population ?? 0) - (a.population ?? 0));
+  const place = results[0];
+
+  const forecast = await fetchJsonWithTimeout(
+    `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code&timezone=auto`,
+    4500
+  );
+  const curr = forecast?.current;
+  if (!curr || typeof curr.temperature_2m !== 'number') return null;
+
+  const placeLabel = [place.name, place.country].filter(Boolean).join(', ');
+  const condition = describeWeatherCode(Number(curr.weather_code ?? 0), lang);
+  const temp = `${curr.temperature_2m}°C`;
+  const feels = typeof curr.apparent_temperature === 'number' ? `${curr.apparent_temperature}°C` : temp;
+  const wind = `${curr.wind_speed_10m ?? 0} km/h`;
+  const humidity = `${curr.relative_humidity_2m ?? 0}%`;
+
+  const answers: Record<AppLanguage, string> = {
+    en: `**Live Weather · ${placeLabel}**\n- **Condition:** ${condition}\n- **Temperature:** ${temp} (feels like ${feels})\n- **Humidity:** ${humidity}\n- **Wind:** ${wind}`,
+    rw: `**Ikirere muri ${placeLabel}**\n- **Uko bimeze:** ${condition}\n- **Ubushyuhe:** ${temp} (bwumvikana nka ${feels})\n- **Ubuhehere:** ${humidity}\n- **Umuyaga:** ${wind}`,
+    sw: `**Hali ya Hewa · ${placeLabel}**\n- **Hali:** ${condition}\n- **Joto:** ${temp} (linahisika ${feels})\n- **Unyevu:** ${humidity}\n- **Upepo:** ${wind}`,
+    fr: `**Météo en direct · ${placeLabel}**\n- **Temps :** ${condition}\n- **Température :** ${temp} (ressenti ${feels})\n- **Humidité :** ${humidity}\n- **Vent :** ${wind}`,
+  };
+
+  return {
+    answer: answers[lang],
+    sources: [{ title: `Open-Meteo · ${placeLabel}`, uri: 'https://open-meteo.com/' }],
+    engine: 'self-knowledge',
+  };
+}
+
+/**
+ * Resolves exact deterministic calculations, unit conversions, live world clock, live FX, and live weather.
+ * Used both on the server (before LLM) and in the zero-API-key self-engine for 100% numeric/live accuracy.
+ */
+export async function tryDeterministicOrLiveTool(
+  query: string,
+  language: AppLanguage
+): Promise<SelfEngineResult | null> {
+  const instant = tryInstantLocalAnswer(query, language);
+  if (instant) return instant;
+
+  const fx = await tryCurrencyConversion(query, language);
+  if (fx) return fx;
+
+  const weather = await tryLiveWeather(query, language);
+  if (weather) return weather;
+
+  return null;
+}
+
+type RelationalAttr =
+  | 'capital'
+  | 'population'
+  | 'currency'
+  | 'language'
+  | 'leader'
+  | 'prime_minister'
+  | 'location'
+  | 'founder'
+  | 'birthdate'
+  | 'area';
+
+interface RelationalIntent {
+  attribute: RelationalAttr;
+  entity: string;
+}
+
+function detectRelationalIntent(rawQuery: string): RelationalIntent | null {
+  const cleaned = rawQuery.trim().replace(/[?!.]+$/g, '').trim();
+
+  const patterns: Array<{ attr: RelationalAttr; regex: RegExp }> = [
+    {
+      attr: 'capital',
+      regex: /^(?:what is\s+(?:the\s+)?|quelle est\s+(?:la\s+)?|ni ikihe\s+|ni upi\s+)?(?:capital(?:\s+city)?|capitale|umurwa\s+mukuru|mji\s+mkuu)\s+(?:of|de|du|des|d'|wa|ya)\s+(.+)$/i,
+    },
+    {
+      attr: 'population',
+      regex: /^(?:what is\s+(?:the\s+)?|how many people live in\s+|quelle est\s+(?:la\s+)?|ni bangahe\s+)?(?:population|abaturage|idadi\s+ya\s+watu)\s+(?:of|in|de|du|des|d'|wa|ya|muri)?\s*(.+)$/i,
+    },
+    {
+      attr: 'currency',
+      regex: /^(?:what\s+(?:is\s+the\s+)?currency\s+(?:of|in|used in)|which currency does\s+(.+?)\s+use|what currency does\s+(.+?)\s+use|quelle est la monnaie de|ni ayahe mafaranga akoreshwa muri|sarafu ya)\s*(.*)$/i,
+    },
+    {
+      attr: 'language',
+      regex: /^(?:what\s+(?:are\s+the\s+|is\s+the\s+)?official\s+languages?\s+(?:of|in)|what languages are spoken in|quelles langues parle-t-on en|ni izihe ndimi zivugwa muri|lugha za)\s+(.+)$/i,
+    },
+    {
+      attr: 'prime_minister',
+      regex: /^(?:who\s+is\s+(?:the\s+)?|qui\s+est\s+(?:le\s+)?|ni\s+nde\s+|nani\s+ni\s+)(?:prime\s+minister|premier\s+ministre|minisitiri\s+w'intebe|waziri\s+mkuu)\s+(?:of|de|du|des|d'|wa|ya)\s+(.+)$/i,
+    },
+    {
+      attr: 'leader',
+      regex: /^(?:who\s+is\s+(?:the\s+)?|qui\s+est\s+(?:le\s+)?|ni\s+nde\s+|nani\s+ni\s+)(?:president|head\s+of\s+state|king|monarch|président|perezida|rais)\s+(?:of|de|du|des|d'|wa|ya)\s+(.+)$/i,
+    },
+    {
+      attr: 'founder',
+      regex: /^(?:who\s+(?:is\s+the\s+)?(?:founder|created|founded|invented|started)|qui\s+a\s+(?:fondé|créé|inventé)|ni\s+nde\s+washinze)\s+(?:of\s+|de\s+)?(.+)$/i,
+    },
+    {
+      attr: 'birthdate',
+      regex: /^(?:when\s+was\s+|quand\s+est\s+né\s+|ryari\s+)(.+?)(?:\s+born|\s+founded|\s+created|\s+established)?$/i,
+    },
+    {
+      attr: 'area',
+      regex: /^(?:what is\s+(?:the\s+)?|how big is\s+)?(?:area|size|superficie|ubuso|eneo)\s+(?:of|de|du|ya|wa)\s+(.+)$/i,
+    },
+    {
+      attr: 'location',
+      regex: /^(?:where is|où se trouve|où est|ni hehe|iko wapi)\s+(.+)$/i,
+    },
+  ];
+
+  for (const { attr, regex } of patterns) {
+    const match = cleaned.match(regex);
+    if (match) {
+      const entity = (match[1] || match[2] || match[3] || '')
+        .replace(/^(?:the|a|an|le|la|l'|un|une)\s+/i, '')
+        .replace(/\s+(?:today|currently|now|use|located)$/i, '')
+        .trim();
+      if (entity.length >= 2) {
+        return { attribute: attr, entity };
+      }
+    }
+  }
+  return null;
+}
+
+function pickBestClaims(claimsList: any[]): any[] {
+  if (!Array.isArray(claimsList) || claimsList.length === 0) return [];
+  const valid = claimsList.filter((c) => c && c.rank !== 'deprecated' && c.mainsnak?.datavalue);
+  if (valid.length === 0) return [];
+
+  const currentYear = new Date().getUTCFullYear();
+  const nonEnded = valid.filter((c) => {
+    const endTime = c.qualifiers?.P582?.[0]?.datavalue?.value?.time;
+    if (typeof endTime !== 'string') return true;
+    const yearMatch = endTime.match(/^[+-]?(\d{4})/);
+    return yearMatch ? Number(yearMatch[1]) > currentYear : false;
+  });
+
+  const pool = nonEnded.length > 0 ? nonEnded : valid;
+  const preferred = pool.filter((c) => c.rank === 'preferred');
+  if (preferred.length > 0) return preferred;
+
+  // Sort by point-in-time (P585) or start-time (P580) descending if present
+  return [...pool].sort((a, b) => {
+    const timeA = String(a.qualifiers?.P585?.[0]?.datavalue?.value?.time || a.qualifiers?.P580?.[0]?.datavalue?.value?.time || '');
+    const timeB = String(b.qualifiers?.P585?.[0]?.datavalue?.value?.time || b.qualifiers?.P580?.[0]?.datavalue?.value?.time || '');
+    return timeB.localeCompare(timeA);
+  });
+}
+
+function formatWikidataDate(rawTime: string): string {
+  const m = rawTime.match(/^[+-]?(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return rawTime;
+  const [, y, mo, d] = m;
+  if (mo === '00' || d === '00') return y;
+  return `${y}-${mo}-${d}`;
+}
+
+async function queryWikidataFact(
+  intent: RelationalIntent,
+  lang: AppLanguage
+): Promise<SelfEngineResult | null> {
+  const searchData = await fetchJsonWithTimeout(
+    `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(intent.entity)}&language=en&limit=4&format=json&origin=*`,
+    4500
+  );
+  const candidates = Array.isArray(searchData?.search) ? searchData.search : [];
+  if (candidates.length === 0) return null;
+
+  // Skip Wikimedia disambiguation/list items
+  const entityCandidate = candidates.find(
+    (c: any) => !/disambiguation|wikimedia list/i.test(String(c.description || ''))
+  ) || candidates[0];
+  const entityId = entityCandidate?.id;
+  if (!entityId) return null;
+
+  const entRes = await fetchJsonWithTimeout(
+    `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${entityId}&props=claims|labels|descriptions&languages=${lang}|en&format=json&origin=*`,
+    4500
+  );
+  const entity = entRes?.entities?.[entityId];
+  if (!entity || !entity.claims) return null;
+
+  const entityLabel =
+    entity.labels?.[lang]?.value || entity.labels?.en?.value || entityCandidate.label || intent.entity;
+  const claims = entity.claims;
+
+  const resolveQidLabels = async (qids: string[]): Promise<string[]> => {
+    if (qids.length === 0) return [];
+    const unique = Array.from(new Set(qids)).slice(0, 5);
+    const labelRes = await fetchJsonWithTimeout(
+      `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${unique.join('|')}&props=labels&languages=${lang}|en&format=json&origin=*`,
+      4000
+    );
+    return unique
+      .map((id) => {
+        const lbl = labelRes?.entities?.[id]?.labels;
+        return lbl?.[lang]?.value || lbl?.en?.value || '';
+      })
+      .filter(Boolean);
+  };
+
+  const sourceUri = `https://www.wikidata.org/wiki/${entityId}`;
+  const wikiTitleForContext = entity.labels?.en?.value || entityLabel;
+
+  let factLine = '';
+
+  if (intent.attribute === 'capital') {
+    const capClaims = pickBestClaims(claims.P36);
+    const qids = capClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
+    const labels = await resolveQidLabels(qids);
+    if (labels.length > 0) {
+      const val = labels.join(', ');
+      const map: Record<AppLanguage, string> = {
+        en: `The capital of **${entityLabel}** is **${val}**.`,
+        rw: `Umurwa mukuru wa **${entityLabel}** ni **${val}**.`,
+        sw: `Mji mkuu wa **${entityLabel}** ni **${val}**.`,
+        fr: `La capitale de **${entityLabel}** est **${val}**.`,
+      };
+      factLine = map[lang];
+    }
+  } else if (intent.attribute === 'leader' || intent.attribute === 'prime_minister') {
+    const prop = intent.attribute === 'prime_minister' ? 'P6' : 'P35';
+    const leaderClaims = pickBestClaims(claims[prop] || claims.P6 || claims.P35);
+    const qids = leaderClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
+    const labels = await resolveQidLabels(qids);
+    if (labels.length > 0) {
+      const val = labels[0];
+      const map: Record<AppLanguage, string> = {
+        en:
+          intent.attribute === 'prime_minister'
+            ? `The Prime Minister / head of government of **${entityLabel}** is **${val}**.`
+            : `The President / head of state of **${entityLabel}** is **${val}**.`,
+        rw:
+          intent.attribute === 'prime_minister'
+            ? `Minisitiri w’Intebe wa **${entityLabel}** ni **${val}**.`
+            : `Perezida / umukuru w’igihugu wa **${entityLabel}** ni **${val}**.`,
+        sw:
+          intent.attribute === 'prime_minister'
+            ? `Waziri Mkuu wa **${entityLabel}** ni **${val}**.`
+            : `Rais / mkuu wa nchi wa **${entityLabel}** ni **${val}**.`,
+        fr:
+          intent.attribute === 'prime_minister'
+            ? `Le Premier ministre de **${entityLabel}** est **${val}**.`
+            : `Le président / chef d'État de **${entityLabel}** est **${val}**.`,
+      };
+      factLine = map[lang];
+    }
+  } else if (intent.attribute === 'population') {
+    const popClaims = pickBestClaims(claims.P1082);
+    const top = popClaims[0];
+    const amt = top?.mainsnak?.datavalue?.value?.amount;
+    if (amt) {
+      const num = Number(String(amt).replace(/^\+/, ''));
+      const pt = top?.qualifiers?.P585?.[0]?.datavalue?.value?.time;
+      const year = pt ? formatWikidataDate(pt).slice(0, 4) : '';
+      const yearSuffix = year ? ` (${year})` : '';
+      if (Number.isFinite(num)) {
+        const formatted = num.toLocaleString('en-US');
+        const map: Record<AppLanguage, string> = {
+          en: `The population of **${entityLabel}** is **${formatted}**${yearSuffix}.`,
+          rw: `Umubare w’abaturage ba **${entityLabel}** ni **${formatted}**${yearSuffix}.`,
+          sw: `Idadi ya watu wa **${entityLabel}** ni **${formatted}**${yearSuffix}.`,
+          fr: `La population de **${entityLabel}** est de **${formatted}** habitants${yearSuffix}.`,
+        };
+        factLine = map[lang];
+      }
+    }
+  } else if (intent.attribute === 'currency') {
+    const curClaims = pickBestClaims(claims.P38);
+    const qids = curClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
+    const labels = await resolveQidLabels(qids);
+    if (labels.length > 0) {
+      const val = labels.join(', ');
+      const map: Record<AppLanguage, string> = {
+        en: `The currency of **${entityLabel}** is the **${val}**.`,
+        rw: `Ifaranga rikoreshwa muri **${entityLabel}** ni **${val}**.`,
+        sw: `Sarafu inayotumika **${entityLabel}** ni **${val}**.`,
+        fr: `La monnaie de **${entityLabel}** est : **${val}**.`,
+      };
+      factLine = map[lang];
+    }
+  } else if (intent.attribute === 'language') {
+    const langClaims = pickBestClaims(claims.P37);
+    const qids = langClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
+    const labels = await resolveQidLabels(qids);
+    if (labels.length > 0) {
+      const val = labels.join(', ');
+      const map: Record<AppLanguage, string> = {
+        en: `Official language(s) of **${entityLabel}**: **${val}**.`,
+        rw: `Indimi zemewe mu gihugu cya **${entityLabel}**: **${val}**.`,
+        sw: `Lugha rasmi za **${entityLabel}**: **${val}**.`,
+        fr: `Langue(s) officielle(s) de **${entityLabel}** : **${val}**.`,
+      };
+      factLine = map[lang];
+    }
+  } else if (intent.attribute === 'founder') {
+    const fClaims = pickBestClaims(claims.P112 || claims.P170 || claims.P169);
+    const qids = fClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
+    const labels = await resolveQidLabels(qids);
+    if (labels.length > 0) {
+      const val = labels.join(', ');
+      const map: Record<AppLanguage, string> = {
+        en: `**${entityLabel}** was founded / created by **${val}**.`,
+        rw: `**${entityLabel}** yashinzwe na **${val}**.`,
+        sw: `**${entityLabel}** ilianzishwa / ilibuniwa na **${val}**.`,
+        fr: `**${entityLabel}** a été fondé(e) / créé(e) par **${val}**.`,
+      };
+      factLine = map[lang];
+    }
+  } else if (intent.attribute === 'birthdate') {
+    const dClaims = pickBestClaims(claims.P569 || claims.P571);
+    const rawTime = dClaims[0]?.mainsnak?.datavalue?.value?.time;
+    if (typeof rawTime === 'string') {
+      const formattedDate = formatWikidataDate(rawTime);
+      const map: Record<AppLanguage, string> = {
+        en: `**${entityLabel}**: **${formattedDate}**.`,
+        rw: `**${entityLabel}**: **${formattedDate}**.`,
+        sw: `**${entityLabel}**: **${formattedDate}**.`,
+        fr: `**${entityLabel}** : **${formattedDate}**.`,
+      };
+      factLine = map[lang];
+    }
+  } else if (intent.attribute === 'area') {
+    const aClaims = pickBestClaims(claims.P2046);
+    const amt = aClaims[0]?.mainsnak?.datavalue?.value?.amount;
+    if (amt) {
+      const num = Number(String(amt).replace(/^\+/, ''));
+      if (Number.isFinite(num)) {
+        const formatted = num.toLocaleString('en-US');
+        const map: Record<AppLanguage, string> = {
+          en: `The area of **${entityLabel}** is **${formatted} km²**.`,
+          rw: `Ubuso bwa **${entityLabel}** ni **${formatted} km²**.`,
+          sw: `Eneo la **${entityLabel}** ni **${formatted} km²**.`,
+          fr: `La superficie de **${entityLabel}** est de **${formatted} km²**.`,
+        };
+        factLine = map[lang];
+      }
+    }
+  } else if (intent.attribute === 'location') {
+    const locClaims = pickBestClaims(claims.P17 || claims.P30);
+    const qids = locClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
+    const labels = await resolveQidLabels(qids);
+    const desc = entity.descriptions?.[lang]?.value || entity.descriptions?.en?.value || '';
+    if (labels.length > 0 || desc) {
+      const where = [desc, labels.join(', ')].filter(Boolean).join(' · ');
+      factLine = `**${entityLabel}:** ${where}`;
+    }
+  }
+
+  if (!factLine) return null;
+
+  // Enrich with a 1-2 sentence Wikipedia summary when helpful
+  const wikiContext = await queryWikipedia(wikiTitleForContext, lang === 'en' ? 'en' : lang, 2);
+  const enContext = lang === 'en' ? wikiContext : await queryWikipedia(wikiTitleForContext, 'en', 2);
+  const bestSummary = wikiContext[0] || enContext[0];
+
+  const sources: SelfEngineSource[] = [{ title: `Wikidata · ${entityLabel}`, uri: sourceUri }];
+  if (bestSummary) {
+    sources.push({ title: bestSummary.title, uri: bestSummary.url });
+  }
+
+  return {
+    answer: bestSummary ? `${factLine}\n\n${bestSummary.extract}` : factLine,
+    sources,
+    engine: 'self-knowledge',
+  };
+}
+
+function extractCleanTopic(rawQuery: string, history: Array<{ role: string; text: string }> = []): string {
+  let topic = rawQuery.trim().replace(/[?!.]+$/g, '').trim();
+
+  for (let pass = 0; pass < 3; pass++) {
+    const next = topic
+      .replace(
+        /^(?:can you\s+|please\s+|could you\s+|would you\s+|tell me\s+|explain\s+|search\s+|find\s+|what is\s+|what are\s+|what was\s+|what were\s+|what does\s+|who is\s+|who was\s+|who are\s+|where is\s+|where are\s+|when was\s+|when did\s+|why is\s+|why does\s+|how does\s+|how do\s+|how to\s+|how many\s+|define\s+|definition of\s+|meaning of\s+|qu'est-ce que\s+|qui est\s+|où est\s+|parle-moi de\s+|explique\s+|ni iki\s+|ni nde\s+|sobanura\s+|mbwira ku\s+|ni nini\s+|nani ni\s+|eleza\s+|nieleze kuhusu\s+)/i,
+        ''
+      )
+      .replace(
+        /\s+(?:ni\s+nini|ni\s+iki|ni\s+nde|ni\s+mji\s+gani|c'est\s+quoi|qu'est-ce\s+que\s+c'est|what\s+is\s+it|mean|meaning|definition|explained|please)$/i,
+        ''
+      )
+      .replace(/^(?:the|a|an|le|la|les|l'|un|une|des|about|kuhusu|ku)\s+/i, '')
+      .trim();
+    if (next === topic) break;
+    topic = next;
+  }
 
   // Handle very short follow-ups ("tell me more", "where is it") using last user turn
   if (
@@ -319,66 +1071,51 @@ function extractCleanTopic(rawQuery: string, history: Array<{ role: string; text
   return topic || rawQuery.trim();
 }
 
-async function fetchJsonWithTimeout(url: string, timeoutMs = 4500): Promise<any | null> {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      signal: ctl.signal,
-      headers: {
-        Accept: 'application/json',
-      },
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+async function tryDictionaryLookup(rawQuery: string, topic: string, lang: AppLanguage): Promise<SelfEngineResult | null> {
+  const isDefinitionQuery = /\b(define|definition|meaning|what does .+ mean)\b/i.test(rawQuery);
+  if (!isDefinitionQuery) return null;
+
+  const singleWord = topic.split(/\s+/)[0]?.replace(/[^A-Za-z-]/g, '');
+  if (!singleWord || singleWord.length < 2) return null;
+
+  const data = await fetchJsonWithTimeout(
+    `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(singleWord.toLowerCase())}`,
+    4000
+  );
+  const entry = Array.isArray(data) ? data[0] : null;
+  const meanings = Array.isArray(entry?.meanings) ? entry.meanings : [];
+  if (meanings.length === 0) return null;
+
+  const lines: string[] = [];
+  const phonetic = entry.phonetic ? ` *(${entry.phonetic})*` : '';
+  lines.push(`**${entry.word}**${phonetic}`);
+
+  for (const m of meanings.slice(0, 2)) {
+    const def = m.definitions?.[0];
+    if (def?.definition) {
+      lines.push(`- **${m.partOfSpeech}:** ${def.definition}${def.example ? `\n  *Example: "${def.example}"*` : ''}`);
+    }
   }
-}
 
-async function tryLiveWeather(query: string, lang: AppLanguage): Promise<SelfEngineResult | null> {
-  const weatherMatch = query.match(
-    /(?:weather|temperature|forecast|rain|climate|ikirere|ubushyuhe|hali ya hewa|joto|météo|température)\s*(?:in|at|for|of|i|ya|kwa|à|en|au)?\s*([A-Za-zÀ-ÿ\s-]{2,40})/i
-  );
-  if (!weatherMatch) return null;
+  if (lines.length <= 1) return null;
 
-  const cityRaw = weatherMatch[1]
-    .replace(/\b(today|now|tomorrow|currently|ubu|leo|aujourd'hui|maintenant)\b/gi, '')
-    .trim();
-  if (!cityRaw || cityRaw.length < 2) return null;
-
-  const geo = await fetchJsonWithTimeout(
-    `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cityRaw)}&count=1&language=${lang === 'fr' ? 'fr' : 'en'}&format=json`,
-    4000
-  );
-  const place = geo?.results?.[0];
-  if (!place) return null;
-
-  const forecast = await fetchJsonWithTimeout(
-    `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&timezone=auto`,
-    4000
-  );
-  const curr = forecast?.current;
-  if (!curr || typeof curr.temperature_2m !== 'number') return null;
-
-  const placeLabel = [place.name, place.country].filter(Boolean).join(', ');
-  const condition = describeWeatherCode(Number(curr.weather_code ?? 0), lang);
-  const temp = `${curr.temperature_2m}°C`;
-  const wind = `${curr.wind_speed_10m ?? 0} km/h`;
-  const humidity = `${curr.relative_humidity_2m ?? 0}%`;
-
-  const answers: Record<AppLanguage, string> = {
-    en: `**Live Weather · ${placeLabel}**\n- **Condition:** ${condition}\n- **Temperature:** ${temp}\n- **Humidity:** ${humidity}\n- **Wind:** ${wind}`,
-    rw: `**Ikirere muri ${placeLabel}**\n- **Uko bimeze:** ${condition}\n- **Ubushyuhe:** ${temp}\n- **Ubuhehere:** ${humidity}\n- **Umuyaga:** ${wind}`,
-    sw: `**Hali ya Hewa · ${placeLabel}**\n- **Hali:** ${condition}\n- **Joto:** ${temp}\n- **Unyevu:** ${humidity}\n- **Upepo:** ${wind}`,
-    fr: `**Météo en direct · ${placeLabel}**\n- **Temps :** ${condition}\n- **Température :** ${temp}\n- **Humidité :** ${humidity}\n- **Vent :** ${wind}`,
-  };
+  const note =
+    lang === 'en'
+      ? ''
+      : lang === 'fr'
+        ? '*(Définition du dictionnaire anglais)*\n\n'
+        : lang === 'sw'
+          ? '*(Maana kutoka kamusi ya Kiingereza)*\n\n'
+          : '*(Ibisobanuro mu nkoranyamagambo y’Icyongereza)*\n\n';
 
   return {
-    answer: answers[lang],
-    sources: [{ title: `Open-Meteo · ${placeLabel}`, uri: 'https://open-meteo.com/' }],
+    answer: `${note}${lines.join('\n')}`,
+    sources: [
+      {
+        title: `Dictionary · ${entry.word}`,
+        uri: `https://en.wiktionary.org/wiki/${encodeURIComponent(singleWord.toLowerCase())}`,
+      },
+    ],
     engine: 'self-knowledge',
   };
 }
@@ -387,13 +1124,54 @@ interface WikiHit {
   title: string;
   extract: string;
   url: string;
+  score: number;
+}
+
+function isDisambiguationPage(page: any): boolean {
+  if (page?.pageprops?.disambiguation !== undefined) return true;
+  const extract = String(page?.extract || '');
+  return /\b(may refer to|can refer to|most commonly refers to|peut désigner|inaweza kumaanisha|bishobora kuvuga)\s*:/i.test(
+    extract
+  );
+}
+
+function scoreWikiCandidate(topic: string, title: string, extract: string, searchRank: number): number {
+  const normTopic = topic.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  const normTitle = title.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+
+  let score = Math.max(0, 12 - searchRank * 3);
+
+  if (normTitle === normTopic) {
+    score += 120;
+  } else if (normTitle.startsWith(normTopic) || normTopic.startsWith(normTitle)) {
+    score += 65;
+  } else if (normTitle.includes(normTopic)) {
+    score += 45;
+  }
+
+  const topicWords = normTopic.split(' ').filter((w) => w.length >= 2);
+  if (topicWords.length > 0) {
+    const titleWords = new Set(normTitle.split(' '));
+    const matchedInTitle = topicWords.filter((w) => titleWords.has(w)).length;
+    score += (matchedInTitle / topicWords.length) * 50;
+
+    const extractLower = extract.toLowerCase();
+    const matchedInExtract = topicWords.filter((w) => extractLower.includes(w)).length;
+    score += (matchedInExtract / topicWords.length) * 20;
+  }
+
+  // Reward rich summaries, penalize tiny 1-line stubs so factual English articles beat 30-char stubs
+  if (extract.length >= 160) score += 20;
+  else if (extract.length < 85) score -= 25;
+
+  return score;
 }
 
 async function queryWikipedia(topic: string, wikiLang: string, sentences: number): Promise<WikiHit[]> {
   const endpoint =
     `https://${wikiLang}.wikipedia.org/w/api.php?action=query&generator=search` +
-    `&gsrsearch=${encodeURIComponent(topic)}&gsrlimit=3` +
-    `&prop=extracts|info&inprop=url&exintro=1&explaintext=1&exsentences=${sentences}` +
+    `&gsrsearch=${encodeURIComponent(topic)}&gsrlimit=4` +
+    `&prop=extracts|info|pageprops&ppprop=disambiguation&inprop=url&exintro=1&explaintext=1&exsentences=${sentences}` +
     `&format=json&origin=*`;
 
   const data = await fetchJsonWithTimeout(endpoint, 4500);
@@ -401,18 +1179,33 @@ async function queryWikipedia(topic: string, wikiLang: string, sentences: number
   if (!pagesObj || typeof pagesObj !== 'object') return [];
 
   const pages = Object.values(pagesObj) as any[];
-  pages.sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
 
   return pages
-    .filter((p) => p && typeof p.title === 'string' && typeof p.extract === 'string' && p.extract.trim().length > 25)
-    .map((p) => ({
-      title: String(p.title),
-      extract: String(p.extract).trim(),
-      url:
+    .filter(
+      (p) =>
+        p &&
+        (p.ns === 0 || p.ns === undefined) &&
+        typeof p.title === 'string' &&
+        !/^(Category|Template|Wikipedia|Portal|Help):/i.test(p.title) &&
+        typeof p.extract === 'string' &&
+        p.extract.trim().length > 35 &&
+        !isDisambiguationPage(p)
+    )
+    .map((p) => {
+      const title = String(p.title);
+      const extract = String(p.extract).trim();
+      const url =
         typeof p.fullurl === 'string' && p.fullurl
           ? p.fullurl
-          : `https://${wikiLang}.wikipedia.org/wiki/${encodeURIComponent(String(p.title).replace(/\s+/g, '_'))}`,
-    }));
+          : `https://${wikiLang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`;
+      return {
+        title,
+        extract,
+        url,
+        score: scoreWikiCandidate(topic, title, extract, Number(p.index ?? 10)),
+      };
+    })
+    .sort((a, b) => b.score - a.score);
 }
 
 interface DdgHit {
@@ -468,36 +1261,50 @@ export async function answerWithMetaAiSelfEngine(params: {
     allowDuckDuckGo = false,
   } = params;
 
-  const instant = tryInstantLocalAnswer(query, language);
-  if (instant) return instant;
+  // 1. Exact deterministic calculations, unit conversions, world clock, live FX, and live weather
+  const toolResult = await tryDeterministicOrLiveTool(query, language);
+  if (toolResult) return toolResult;
 
-  const weather = await tryLiveWeather(query, language);
-  if (weather) return weather;
+  // 2. Structured factual queries (capital, president/leader, population, currency, language, founder, date, area)
+  const relIntent = detectRelationalIntent(query);
+  if (relIntent) {
+    const wikidataFact = await queryWikidataFact(relIntent, language);
+    if (wikidataFact) return wikidataFact;
+  }
 
   const topic = extractCleanTopic(query, history);
   const sentences = lowBandwidth ? 3 : 5;
 
-  // Query preferred-language Wikipedia AND English Wikipedia (for strong factual coverage)
-  const wikiPromises: Promise<WikiHit[]>[] = [
-    queryWikipedia(topic, language, sentences),
-  ];
+  // 3. Dictionary definition (if asking "define / meaning of <word>") + Ranked Wikipedia + optional DDG
+  const dictPromise = tryDictionaryLookup(query, topic, language);
+  const wikiPromises: Promise<WikiHit[]>[] = [queryWikipedia(topic, language, sentences)];
   if (language !== 'en') {
     wikiPromises.push(queryWikipedia(topic, 'en', sentences));
   }
+  const ddgPromise = allowDuckDuckGo && !lowBandwidth ? queryDuckDuckGo(topic) : Promise.resolve(null);
 
-  const ddgPromise =
-    allowDuckDuckGo && !lowBandwidth
-      ? queryDuckDuckGo(topic)
-      : Promise.resolve(null);
-
-  const [wikiSets, ddgHit] = await Promise.all([
+  const [dictHit, wikiSets, ddgHit] = await Promise.all([
+    dictPromise,
     Promise.all(wikiPromises),
     ddgPromise,
   ]);
 
+  if (dictHit) return dictHit;
+
   const primaryWiki = wikiSets[0] || [];
   const englishWiki = wikiSets[1] || [];
-  const chosenHits = primaryWiki.length > 0 ? primaryWiki : englishWiki;
+
+  // Choose preferred language hit if it has strong relevance; otherwise prefer high-confidence English match over weak stub
+  let chosenHits: WikiHit[] = primaryWiki;
+  let usedEnglishFallback = false;
+  if (language !== 'en') {
+    const topPrimary = primaryWiki[0];
+    const topEnglish = englishWiki[0];
+    if (!topPrimary || (topEnglish && topEnglish.score >= topPrimary.score + 35 && topPrimary.extract.length < 110)) {
+      chosenHits = englishWiki;
+      usedEnglishFallback = true;
+    }
+  }
 
   const sources: SelfEngineSource[] = [];
   const seenUrls = new Set<string>();
@@ -507,14 +1314,13 @@ export async function answerWithMetaAiSelfEngine(params: {
     sources.push({ title, uri });
   };
 
-  if (chosenHits.length > 0) {
+  if (chosenHits.length > 0 && chosenHits[0].score >= 22) {
     const top = chosenHits[0];
     addSource(top.title, top.url);
 
     const blocks: string[] = [];
     blocks.push(`**${top.title}**\n${top.extract}`);
 
-    // Add concise extra context if DDG or a second Wiki result gives complementary info
     if (ddgHit && ddgHit.abstract && !top.extract.includes(ddgHit.abstract.slice(0, 40))) {
       if (ddgHit.url) addSource(ddgHit.heading || topic, ddgHit.url);
       if (!lowBandwidth) {
@@ -539,13 +1345,12 @@ export async function answerWithMetaAiSelfEngine(params: {
       }
     }
 
-    // If article matched in English while user chose rw/sw/fr, label clearly
-    if (primaryWiki.length === 0 && language !== 'en') {
+    if (usedEnglishFallback) {
       const note: Record<AppLanguage, string> = {
         en: '',
-        rw: '*(Incamake y’amakuru mu Cyongereza)*\n\n',
-        sw: '*(Muhtasari wa taarifa kwa Kiingereza)*\n\n',
-        fr: '*(Résumé depuis la source encyclopédique anglaise)*\n\n',
+        rw: '*(Incamake y’amakuru yizewe mu Cyongereza)*\n\n',
+        sw: '*(Muhtasari wa taarifa sahihi kwa Kiingereza)*\n\n',
+        fr: '*(Résumé encyclopédique vérifié en anglais)*\n\n',
       };
       return {
         answer: `${note[language]}${blocks.join('\n\n')}`,
@@ -567,24 +1372,33 @@ export async function answerWithMetaAiSelfEngine(params: {
     if (ddgHit.abstract) {
       lines.push(`**${ddgHit.heading || topic}**\n${ddgHit.abstract}`);
     }
-    if (ddgHit.related.length > 0) {
-      lines.push(ddgHit.related.slice(0, 3).map((r) => `- ${r}`).join('\n'));
+    const cleanRelated = ddgHit.related.filter((r) => !/\bCategory$/i.test(r.trim()));
+    if (cleanRelated.length > 0) {
+      lines.push(cleanRelated.slice(0, 3).map((r) => `- ${r}`).join('\n'));
     }
     if (lines.length > 0) {
+      const note =
+        language === 'en'
+          ? ''
+          : language === 'rw'
+            ? '*(Incamake y’amakuru yizewe mu Cyongereza)*\n\n'
+            : language === 'sw'
+              ? '*(Muhtasari wa taarifa sahihi kwa Kiingereza)*\n\n'
+              : '*(Résumé vérifié en anglais)*\n\n';
       return {
-        answer: lines.join('\n\n'),
+        answer: `${note}${lines.join('\n\n')}`,
         sources,
         engine: 'self-knowledge',
       };
     }
   }
 
-  // Fallback helpful answer if no public encyclopedia entry matched
+  // Honest fallback if nothing verified matched — never return an unrelated or fabricated answer
   const noMatchAnswers: Record<AppLanguage, string> = {
-    en: `I searched for **"${topic}"** without finding a direct article match. Try asking with a clearer keyword, city weather (e.g. *weather in Kigali*), time zone, or math calculation!`,
-    rw: `Nashakishije **"${topic}"** ariko sinabonye inyandiko ihura neza. Gerageza ukoreshe ijambo risobanutse, ikirere cy’umujyi (urugero: *weather in Kigali*), amasaha, cyangwa imibare.`,
-    sw: `Nilitafuta **"${topic}"** lakini sikupata makala ya moja kwa moja. Jaribu kuuliza kwa neno wazi zaidi, hali ya hewa ya mji (mfano *weather in Kigali*), saa, au hesabu.`,
-    fr: `J’ai recherché **"${topic}"** sans trouver d’article direct. Essayez avec un mot-clé plus précis, la météo d’une ville (ex. *météo à Kigali*), l’heure ou un calcul.`,
+    en: `I could not find a verified exact match for **"${topic}"**. Try asking with a clearer keyword, country fact (e.g. *capital of Rwanda*), city weather (e.g. *weather in Kigali*), currency conversion (*100 USD to RWF*), or math calculation.`,
+    rw: `Sinabonye igisubizo cyizewe gihura neza na **"${topic}"**. Gerageza ukoreshe ijambo risobanutse, amakuru y’igihugu (*capital of Rwanda*), ikirere (*weather in Kigali*), ivunjisha (*100 USD to RWF*), cyangwa imibare.`,
+    sw: `Sikupata jibu sahihi la moja kwa moja kwa **"${topic}"**. Jaribu kuuliza kwa neno wazi zaidi, taarifa za nchi (*capital of Rwanda*), hali ya hewa (*weather in Kigali*), ubadilishaji fedha (*100 USD to RWF*), au hesabu.`,
+    fr: `Je n’ai pas trouvé de correspondance exacte vérifiée pour **"${topic}"**. Essayez avec un mot-clé plus précis, une info sur un pays (*capital of Rwanda*), la météo (*météo à Kigali*), une conversion (*100 USD to RWF*) ou un calcul.`,
   };
 
   return {

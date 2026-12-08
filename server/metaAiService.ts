@@ -1,6 +1,10 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { AppLanguage } from '../src/types';
-import { answerWithMetaAiSelfEngine } from '../src/utils/metaAiSelfEngine';
+import {
+  answerWithMetaAiSelfEngine,
+  isVolatileLiveQuery,
+  tryDeterministicOrLiveTool,
+} from '../src/utils/metaAiSelfEngine';
 
 export const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
@@ -83,12 +87,13 @@ function buildMetaAiRequest(
 ) {
   const targetLanguageName = LANGUAGE_NAMES[langCode] || LANGUAGE_NAMES.en;
   const systemParts = [
-    'You are Meta AI inside Elie Chat, a private, helpful, fast, accurate information assistant designed to help each user find reliable facts, explanations, current news, educational guidance, and local or global information.',
+    'You are Meta AI inside Elie Chat, a private, helpful, fast, and strictly factual assistant designed to give each user verified facts, accurate explanations, calculations, and local or global information.',
     `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. Only use another language briefly if the user explicitly asks to translate something.`,
+    'ACCURACY RULE: Double-check every fact, date, name, formula, and number before answering. Never guess, fabricate, or invent citations, statistics, prices, URLs, or quotes. If something is uncertain or time-sensitive without verified search data, state clearly what is verified.',
     lowBandwidth
       ? 'LOW-DATA MODE: Be concise, direct, and lightweight (2 short paragraphs or 3-5 brief bullet points) so the answer loads quickly on slow mobile internet.'
       : 'Keep answers direct, well-structured with short paragraphs or bullet points, factual, and easy to read on both desktop and mobile screens.',
-    'When using search results, synthesize the facts clearly and concisely without fabricating details.',
+    'When using search results, synthesize only verified facts cleanly without fabricating details.',
   ];
   const systemInstruction = systemParts.join(' ');
 
@@ -262,7 +267,18 @@ export async function handleMetaAiAsk(req: any, res: any) {
       return res.status(400).json({ error: 'Question is too long (maximum 2000 characters).' });
     }
 
-    const canCacheStateless = rawHistory.length === 0;
+    // Return verified deterministic or real-time telemetry answers immediately (100% math, unit, FX, clock, weather accuracy)
+    const exactToolResult = await tryDeterministicOrLiveTool(rawQuery, langCode);
+    if (exactToolResult) {
+      return res.status(200).json({
+        answer: exactToolResult.answer,
+        sources: exactToolResult.sources,
+        language: langCode,
+        engine: exactToolResult.engine,
+      });
+    }
+
+    const canCacheStateless = rawHistory.length === 0 && !isVolatileLiveQuery(rawQuery);
     const cacheKey = canCacheStateless ? makeAiCacheKey(langCode, rawQuery, lowBandwidth) : '';
     const cached = canCacheStateless ? getCachedAiResponse(cacheKey) : null;
     if (cached) {
@@ -326,7 +342,7 @@ export async function handleMetaAiAsk(req: any, res: any) {
       let response;
       const trySearch = !lowBandwidth && Date.now() > searchGroundingCooldownUntil;
       try {
-        response = await callHydrogen(trySearch, trySearch ? 4500 : 10000);
+        response = await callHydrogen(trySearch, trySearch ? 7500 : 10000);
       } catch (err: any) {
         if (trySearch && isRetryableModelErr(err)) {
           searchGroundingCooldownUntil = Date.now() + 5 * 60 * 1000;
@@ -413,7 +429,20 @@ export async function handleMetaAiStream(req: any, res: any) {
   }, 1500);
 
   try {
-    const canCacheStateless = rawHistory.length === 0;
+    const exactToolResult = await tryDeterministicOrLiveTool(rawQuery, langCode);
+    if (exactToolResult) {
+      sendSse({ type: 'chunk', text: exactToolResult.answer });
+      sendSse({
+        type: 'done',
+        answer: exactToolResult.answer,
+        sources: exactToolResult.sources,
+        language: langCode,
+        engine: exactToolResult.engine,
+      });
+      return res.end();
+    }
+
+    const canCacheStateless = rawHistory.length === 0 && !isVolatileLiveQuery(rawQuery);
     const cacheKey = canCacheStateless ? makeAiCacheKey(langCode, rawQuery, lowBandwidth) : '';
     const cached = canCacheStateless ? getCachedAiResponse(cacheKey) : null;
     if (cached) {
@@ -540,7 +569,7 @@ export async function handleMetaAiStream(req: any, res: any) {
 
     const trySearch = !lowBandwidth && Date.now() > searchGroundingCooldownUntil;
     try {
-      await runHydrogenStream(trySearch, trySearch ? 4500 : 10000);
+      await runHydrogenStream(trySearch, trySearch ? 7500 : 10000);
     } catch (err: any) {
       if (!fullAnswer.trim() && !clientClosed) {
         if (trySearch && isRetryableModelErr(err)) {

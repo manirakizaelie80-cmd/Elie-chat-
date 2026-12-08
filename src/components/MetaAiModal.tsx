@@ -12,6 +12,7 @@ import {
   Globe,
   Search,
   Lock,
+  Gauge,
 } from 'lucide-react';
 import { AppLanguage } from '../types';
 import { LANGUAGE_OPTIONS, t } from '../utils/i18n';
@@ -23,6 +24,11 @@ import {
   saveMetaAiHistory,
   streamMetaAiQuestion,
 } from '../utils/metaAiClient';
+import {
+  isLowBandwidthConnection,
+  getLowDataModePreference,
+  setLowDataModePreference,
+} from '../utils/networkSaver';
 
 export type { MetaAiEntry, MetaAiSource } from '../utils/metaAiClient';
 
@@ -86,6 +92,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [lowDataActive, setLowDataActive] = useState<boolean>(() => isLowBandwidthConnection());
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -286,13 +293,31 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
           </div>
         </div>
 
-        {/* Active 4-Language Switcher Bar */}
+        {/* Active 4-Language Switcher Bar + Low-Data Toggle */}
         <div className="px-4 py-2.5 border-b border-slate-800/80 bg-slate-900/50 shrink-0">
           <div className="flex items-center justify-between gap-2 mb-1.5">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1">
               <Globe className="w-3 h-3 text-cyan-400" />
               {strings.metaAiResponseLang}
             </span>
+            <button
+              type="button"
+              onClick={() => {
+                const currentPref = getLowDataModePreference();
+                const nextPref = lowDataActive ? (currentPref === 'on' ? 'off' : 'on') : 'on';
+                setLowDataModePreference(nextPref);
+                setLowDataActive(isLowBandwidthConnection());
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border transition-colors ${
+                lowDataActive
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
+              }`}
+              title="Optimize data usage for <= 5 Mbps connections"
+            >
+              <Gauge className="w-3 h-3" />
+              <span>{lowDataActive ? 'Low Data ≤5MB: ON' : 'Low Data ≤5MB'}</span>
+            </button>
           </div>
           <div className="grid grid-cols-4 gap-1.5">
             {LANGUAGE_OPTIONS.map((opt) => {

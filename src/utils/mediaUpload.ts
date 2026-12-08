@@ -1,5 +1,6 @@
 import { ref, uploadBytes, uploadBytesResumable, getDownloadURL, UploadTask } from 'firebase/storage';
 import { storage } from '../firebase';
+import { isLowBandwidthConnection } from './networkSaver';
 
 export interface ChatMediaUploadResult {
   mediaUrl: string;
@@ -138,6 +139,9 @@ export async function fastCompressImage(
   maxDim = 1600,
   quality = 0.82
 ): Promise<{ file: File; width: number; height: number; originalSize: number; compressedSize: number }> {
+  const lowData = isLowBandwidthConnection();
+  const effectiveMaxDim = lowData ? Math.min(maxDim, 900) : maxDim;
+  const effectiveQuality = lowData ? Math.min(quality, 0.68) : quality;
   const originalSize = file.size;
 
   // Skip SVGs and animated GIFs to preserve vector points and frames
@@ -181,13 +185,13 @@ export async function fastCompressImage(
   let targetWidth = sourceWidth;
   let targetHeight = sourceHeight;
 
-  if (targetWidth > maxDim || targetHeight > maxDim) {
+  if (targetWidth > effectiveMaxDim || targetHeight > effectiveMaxDim) {
     if (targetWidth > targetHeight) {
-      targetHeight = Math.round((targetHeight * maxDim) / targetWidth);
-      targetWidth = maxDim;
+      targetHeight = Math.round((targetHeight * effectiveMaxDim) / targetWidth);
+      targetWidth = effectiveMaxDim;
     } else {
-      targetWidth = Math.round((targetWidth * maxDim) / targetHeight);
-      targetHeight = maxDim;
+      targetWidth = Math.round((targetWidth * effectiveMaxDim) / targetHeight);
+      targetHeight = effectiveMaxDim;
     }
   }
 
@@ -214,7 +218,7 @@ export async function fastCompressImage(
   const newFileName = `${baseName}_optimized${extension}`;
 
   const blob = await new Promise<Blob | null>((resolve) => {
-    canvas.toBlob((b) => resolve(b), exportFormat, quality);
+    canvas.toBlob((b) => resolve(b), exportFormat, effectiveQuality);
   });
 
   if (!blob || (blob.size >= originalSize && originalSize < 500 * 1024)) {

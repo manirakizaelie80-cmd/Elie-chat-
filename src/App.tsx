@@ -1,18 +1,20 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
 import { TopNav } from './components/TopNav';
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
-import { WorldMapView } from './components/WorldMapView';
-import { ActiveCallModal } from './components/ActiveCallModal';
-import { IncomingCallModal } from './components/IncomingCallModal';
-import { UserProfileModal } from './components/UserProfileModal';
-import { CreateChannelModal } from './components/CreateChannelModal';
-import { MultiTabHelperModal } from './components/MultiTabHelperModal';
-import { AuthModal } from './components/AuthModal';
-import { GroupManagementModal } from './components/GroupManagementModal';
-import { AddContactModal } from './components/AddContactModal';
-import { AllContactsModal } from './components/AllContactsModal';
-import { MetaAiModal } from './components/MetaAiModal';
+
+const WorldMapView = lazy(() => import('./components/WorldMapView').then((m) => ({ default: m.WorldMapView })));
+const ActiveCallModal = lazy(() => import('./components/ActiveCallModal').then((m) => ({ default: m.ActiveCallModal })));
+const IncomingCallModal = lazy(() => import('./components/IncomingCallModal').then((m) => ({ default: m.IncomingCallModal })));
+const UserProfileModal = lazy(() => import('./components/UserProfileModal').then((m) => ({ default: m.UserProfileModal })));
+const CreateChannelModal = lazy(() => import('./components/CreateChannelModal').then((m) => ({ default: m.CreateChannelModal })));
+const MultiTabHelperModal = lazy(() => import('./components/MultiTabHelperModal').then((m) => ({ default: m.MultiTabHelperModal })));
+const AuthModal = lazy(() => import('./components/AuthModal').then((m) => ({ default: m.AuthModal })));
+const GroupManagementModal = lazy(() => import('./components/GroupManagementModal').then((m) => ({ default: m.GroupManagementModal })));
+const AddContactModal = lazy(() => import('./components/AddContactModal').then((m) => ({ default: m.AddContactModal })));
+const AllContactsModal = lazy(() => import('./components/AllContactsModal').then((m) => ({ default: m.AllContactsModal })));
+const MetaAiModal = lazy(() => import('./components/MetaAiModal').then((m) => ({ default: m.MetaAiModal })));
+
 import { 
   User, 
   Room, 
@@ -28,6 +30,7 @@ import {
 } from './types';
 import { getStoredLanguage, saveStoredLanguage, t } from './utils/i18n';
 import { META_AI_ROOM_ID } from './utils/metaAiClient';
+import { isLowBandwidthConnection } from './utils/networkSaver';
 import { enableNetwork } from 'firebase/firestore';
 import { db, subscribeQuotaStatus, QuotaStatus, clearQuotaExhausted, testConnection, isQuotaSaverActive } from './firebase';
 import { PeerMeshManager } from './utils/peerMesh';
@@ -287,7 +290,9 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>(INITIAL_MESSAGES);
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
   const [activeCalls, setActiveCalls] = useState<ActiveCall[]>([]);
-  const [messagePageSize, setMessagePageSize] = useState<number>(20);
+  const [messagePageSize, setMessagePageSize] = useState<number>(() =>
+    isLowBandwidthConnection() ? 12 : 20
+  );
   const [isLoadingEarlierMessages, setIsLoadingEarlierMessages] = useState<boolean>(false);
   const [quotaStatus, setQuotaStatus] = useState<QuotaStatus>({ isQuotaExhausted: false, message: '' });
   const [quotaSyncVersion, setQuotaSyncVersion] = useState<number>(0);
@@ -998,7 +1003,7 @@ export default function App() {
 
   // Reset message pagination when switching rooms or peers
   useEffect(() => {
-    setMessagePageSize(20);
+    setMessagePageSize(isLowBandwidthConnection() ? 12 : 20);
   }, [activeRoomId, activeDirectUserId]);
 
   // Subscribe to Firestore Quota status
@@ -1011,7 +1016,7 @@ export default function App() {
 
   const handleLoadEarlierMessages = useCallback(() => {
     setIsLoadingEarlierMessages(true);
-    setMessagePageSize((prev) => prev + 20);
+    setMessagePageSize((prev) => prev + (isLowBandwidthConnection() ? 12 : 20));
     setTimeout(() => {
       setIsLoadingEarlierMessages(false);
     }, 400);
@@ -2311,22 +2316,24 @@ export default function App() {
         {/* Main Workspace: World Map or Live Conversation */}
         {activeTab === 'world-map' ? (
           <div className="flex-1 flex flex-col overflow-hidden">
-            <WorldMapView
-              currentUser={currentUser}
-              users={users}
-              onStartCall={(targetUser, type) => {
-                setActiveDirectUserId(targetUser.id);
-                setMobileScreen('chat');
-                handleStartCall(type, targetUser);
-              }}
-              onSelectDirectUser={(userId) => {
-                setActiveDirectUserId(userId);
-                setActiveTab('chats');
-                setMobileScreen('chat');
-              }}
-              onJoinRoomCall={handleJoinRoomCall}
-              worldStageRoom={rooms.find((r) => r.id === 'world-video-stage') || rooms[1]}
-            />
+            <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs text-slate-400">Loading World Map...</div>}>
+              <WorldMapView
+                currentUser={currentUser}
+                users={users}
+                onStartCall={(targetUser, type) => {
+                  setActiveDirectUserId(targetUser.id);
+                  setMobileScreen('chat');
+                  handleStartCall(type, targetUser);
+                }}
+                onSelectDirectUser={(userId) => {
+                  setActiveDirectUserId(userId);
+                  setActiveTab('chats');
+                  setMobileScreen('chat');
+                }}
+                onJoinRoomCall={handleJoinRoomCall}
+                worldStageRoom={rooms.find((r) => r.id === 'world-video-stage') || rooms[1]}
+              />
+            </Suspense>
           </div>
         ) : (
           <div className={`flex-1 flex flex-col overflow-hidden ${mobileScreen === 'sidebar' ? 'hidden md:flex' : 'flex'}`}>
@@ -2376,167 +2383,171 @@ export default function App() {
         )}
       </div>
 
-      {/* Active Voice / Video Call Modal Interface */}
-      {currentCall && (
-        <ActiveCallModal
-          call={currentCall}
-          currentUser={currentUser}
-          webrtcManager={peerMeshRef.current}
-          localStream={localStreamState}
-          remoteStreams={remoteStreams}
-          speakingPeers={speakingPeers}
-          callConnectionState={callConnectionState}
-          facingMode={facingMode}
-          mediaWarning={mediaWarning}
-          onEndCall={handleEndCall}
-          onToggleMic={handleToggleMic}
-          onToggleVideo={handleToggleVideo}
-          onSwitchCamera={handleSwitchCamera}
-          onToggleScreenShare={handleToggleScreenShare}
-          isScreenSharing={isScreenSharing}
-          isMuted={isMuted}
-          isCameraOff={isCameraOff}
-          inCallMessages={filteredMessages.slice(-25)}
-          onSendInCallMessage={handleSendInCallMessage}
-        />
-      )}
+      <Suspense fallback={null}>
+        {/* Active Voice / Video Call Modal Interface */}
+        {currentCall && (
+          <ActiveCallModal
+            call={currentCall}
+            currentUser={currentUser}
+            webrtcManager={peerMeshRef.current}
+            localStream={localStreamState}
+            remoteStreams={remoteStreams}
+            speakingPeers={speakingPeers}
+            callConnectionState={callConnectionState}
+            facingMode={facingMode}
+            mediaWarning={mediaWarning}
+            onEndCall={handleEndCall}
+            onToggleMic={handleToggleMic}
+            onToggleVideo={handleToggleVideo}
+            onSwitchCamera={handleSwitchCamera}
+            onToggleScreenShare={handleToggleScreenShare}
+            isScreenSharing={isScreenSharing}
+            isMuted={isMuted}
+            isCameraOff={isCameraOff}
+            inCallMessages={filteredMessages.slice(-25)}
+            onSendInCallMessage={handleSendInCallMessage}
+          />
+        )}
 
-      {/* Incoming Call Ringing Dialog */}
-      {incomingCallData && (
-        <IncomingCallModal
-          caller={incomingCallData.caller}
-          callType={incomingCallData.callType}
-          onAccept={handleAcceptIncomingCall}
-          onDecline={handleDeclineIncomingCall}
-        />
-      )}
+        {/* Incoming Call Ringing Dialog */}
+        {incomingCallData && (
+          <IncomingCallModal
+            caller={incomingCallData.caller}
+            callType={incomingCallData.callType}
+            onAccept={handleAcceptIncomingCall}
+            onDecline={handleDeclineIncomingCall}
+          />
+        )}
 
-      {/* Simple Registration & Login Modal */}
-      {isAuthModalOpen && (
-        <AuthModal
-          isOpen={isAuthModalOpen}
-          onClose={() => setIsAuthModalOpen(false)}
-          onAuthSuccess={(authenticatedUser) => {
-            setCurrentUser(authenticatedUser);
-            saveUserRealtime(authenticatedUser, selfPeerId).catch(console.error);
-          }}
-        />
-      )}
+        {/* Simple Registration & Login Modal */}
+        {isAuthModalOpen && (
+          <AuthModal
+            isOpen={isAuthModalOpen}
+            onClose={() => setIsAuthModalOpen(false)}
+            onAuthSuccess={(authenticatedUser) => {
+              setCurrentUser(authenticatedUser);
+              saveUserRealtime(authenticatedUser, selfPeerId).catch(console.error);
+            }}
+          />
+        )}
 
-      {/* Profile & Presence Modal */}
-      {isProfileModalOpen && (
-        <UserProfileModal
-          currentUser={currentUser}
-          onClose={() => setIsProfileModalOpen(false)}
-          onOpenAuthModal={() => setIsAuthModalOpen(true)}
-          onUnblockUser={handleUnblockUser}
-          onOpenAllContacts={() => setIsAllContactsOpen(true)}
-          contactsCount={users.filter((u) => u.id !== currentUser.id).length}
-          rooms={rooms}
-          pendingInvitations={pendingInvitations}
-          onSelectRoom={(roomId) => {
-            setActiveRoomId(roomId);
-            setActiveDirectUserId(null);
-            setMobileScreen('chat');
-            setIsProfileModalOpen(false);
-          }}
-          onSave={(updates) => {
-            const updated = {
-              ...currentUser,
-              ...updates,
-            };
-            setCurrentUser(updated);
-            saveUserRealtime(updated, selfPeerId).catch(console.error);
-          }}
-        />
-      )}
+        {/* Profile & Presence Modal */}
+        {isProfileModalOpen && (
+          <UserProfileModal
+            currentUser={currentUser}
+            onClose={() => setIsProfileModalOpen(false)}
+            onOpenAuthModal={() => setIsAuthModalOpen(true)}
+            onUnblockUser={handleUnblockUser}
+            onOpenAllContacts={() => setIsAllContactsOpen(true)}
+            contactsCount={users.filter((u) => u.id !== currentUser.id).length}
+            rooms={rooms}
+            pendingInvitations={pendingInvitations}
+            onSelectRoom={(roomId) => {
+              setActiveRoomId(roomId);
+              setActiveDirectUserId(null);
+              setMobileScreen('chat');
+              setIsProfileModalOpen(false);
+            }}
+            onSave={(updates) => {
+              const updated = {
+                ...currentUser,
+                ...updates,
+              };
+              setCurrentUser(updated);
+              saveUserRealtime(updated, selfPeerId).catch(console.error);
+            }}
+          />
+        )}
 
-      {/* Find and Add Contact by Exact @Username Modal */}
-      {isAddContactOpen && (
-        <AddContactModal
-          isOpen={isAddContactOpen}
-          onClose={() => setIsAddContactOpen(false)}
-          currentUser={currentUser}
-          onContactRequestSent={() => {}}
-        />
-      )}
+        {/* Find and Add Contact by Exact @Username Modal */}
+        {isAddContactOpen && (
+          <AddContactModal
+            isOpen={isAddContactOpen}
+            onClose={() => setIsAddContactOpen(false)}
+            currentUser={currentUser}
+            onContactRequestSent={() => {}}
+          />
+        )}
 
-      {/* All My Known Contacts Directory Modal */}
-      {isAllContactsOpen && (
-        <AllContactsModal
-          isOpen={isAllContactsOpen}
-          onClose={() => setIsAllContactsOpen(false)}
-          currentUser={currentUser}
-          contacts={users}
-          unreadCounts={unreadCounts}
-          rooms={rooms}
-          pendingInvitations={pendingInvitations}
-          onSelectRoom={(roomId) => {
-            setActiveRoomId(roomId);
-            setActiveDirectUserId(null);
-            setMobileScreen('chat');
-          }}
-          onRespondInvitation={handleRespondInvitation}
-          onSelectDirectUser={(userId) => {
-            setActiveDirectUserId(userId);
-            setActiveRoomId(null);
-            setMobileScreen('chat');
-          }}
-          onStartCall={(targetUser, type) => {
-            setActiveDirectUserId(targetUser.id);
-            setMobileScreen('chat');
-            handleStartCall(type, targetUser);
-          }}
-          onRemoveContact={handleRemoveContact}
-          onOpenAddContact={() => setIsAddContactOpen(true)}
-        />
-      )}
+        {/* All My Known Contacts Directory Modal */}
+        {isAllContactsOpen && (
+          <AllContactsModal
+            isOpen={isAllContactsOpen}
+            onClose={() => setIsAllContactsOpen(false)}
+            currentUser={currentUser}
+            contacts={users}
+            unreadCounts={unreadCounts}
+            rooms={rooms}
+            pendingInvitations={pendingInvitations}
+            onSelectRoom={(roomId) => {
+              setActiveRoomId(roomId);
+              setActiveDirectUserId(null);
+              setMobileScreen('chat');
+            }}
+            onRespondInvitation={handleRespondInvitation}
+            onSelectDirectUser={(userId) => {
+              setActiveDirectUserId(userId);
+              setActiveRoomId(null);
+              setMobileScreen('chat');
+            }}
+            onStartCall={(targetUser, type) => {
+              setActiveDirectUserId(targetUser.id);
+              setMobileScreen('chat');
+              handleStartCall(type, targetUser);
+            }}
+            onRemoveContact={handleRemoveContact}
+            onOpenAddContact={() => setIsAddContactOpen(true)}
+          />
+        )}
 
-      {/* Create Channel / Group Modal */}
-      {isCreateChannelOpen && (
-        <CreateChannelModal
-          onClose={() => setIsCreateChannelOpen(false)}
-          onCreate={handleCreateRoom}
-          availableUsers={users}
-          currentUserId={currentUser.id}
-        />
-      )}
+        {/* Create Channel / Group Modal */}
+        {isCreateChannelOpen && (
+          <CreateChannelModal
+            onClose={() => setIsCreateChannelOpen(false)}
+            onCreate={handleCreateRoom}
+            availableUsers={users}
+            currentUserId={currentUser.id}
+          />
+        )}
 
-      {/* Group Management Modal */}
-      {managingGroup && (
-        <GroupManagementModal
-          group={managingGroup.room}
-          currentUser={currentUser}
-          allUsers={users}
-          onClose={() => setManagingGroup(null)}
-          initialTab={managingGroup.initialTab}
-          onGroupUpdated={() => {
-            // Updated group re-syncs through onSnapshot
-          }}
-        />
-      )}
+        {/* Group Management Modal */}
+        {managingGroup && (
+          <GroupManagementModal
+            group={managingGroup.room}
+            currentUser={currentUser}
+            allUsers={users}
+            onClose={() => setManagingGroup(null)}
+            initialTab={managingGroup.initialTab}
+            onGroupUpdated={() => {
+              // Updated group re-syncs through onSnapshot
+            }}
+          />
+        )}
 
-      {/* Multi-Tab Testing Helper Modal */}
-      {isMultiTabOpen && (
-        <MultiTabHelperModal
-          onClose={() => setIsMultiTabOpen(false)}
-          selfPeerId={selfPeerId}
-          onSwitchPersona={(personaKey) => {
-            const url = new URL(window.location.href);
-            url.searchParams.set('persona', personaKey);
-            window.location.href = url.toString();
-          }}
-        />
-      )}
+        {/* Multi-Tab Testing Helper Modal */}
+        {isMultiTabOpen && (
+          <MultiTabHelperModal
+            onClose={() => setIsMultiTabOpen(false)}
+            selfPeerId={selfPeerId}
+            onSwitchPersona={(personaKey) => {
+              const url = new URL(window.location.href);
+              url.searchParams.set('persona', personaKey);
+              window.location.href = url.toString();
+            }}
+          />
+        )}
 
-      {/* Meta AI Information Assistant Drawer (Private per User) */}
-      <MetaAiModal
-        isOpen={isMetaAiOpen}
-        onClose={() => setIsMetaAiOpen(false)}
-        userId={currentUser.id}
-        language={language}
-        onChangeLanguage={handleChangeLanguage}
-      />
+        {/* Meta AI Information Assistant Drawer (Private per User) */}
+        {isMetaAiOpen && (
+          <MetaAiModal
+            isOpen={isMetaAiOpen}
+            onClose={() => setIsMetaAiOpen(false)}
+            userId={currentUser.id}
+            language={language}
+            onChangeLanguage={handleChangeLanguage}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

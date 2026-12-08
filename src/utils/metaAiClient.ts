@@ -1,4 +1,8 @@
 import { AppLanguage } from '../types';
+import { isLowBandwidthConnection } from './networkSaver';
+import { answerWithMetaAiSelfEngine } from './metaAiSelfEngine';
+
+export { isLowBandwidthConnection } from './networkSaver';
 
 export const META_AI_ROOM_ID = 'meta-ai-assistant';
 export const META_AI_SYNC_EVENT = 'elie-meta-ai-updated';
@@ -125,19 +129,7 @@ function saveCachedMetaAiAnswer(
   }
 }
 
-export function isLowBandwidthConnection(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const conn = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection;
-  if (!conn) return false;
-  if (conn.saveData) return true;
-  if (conn.effectiveType === 'slow-2g' || conn.effectiveType === '2g' || conn.effectiveType === '3g') {
-    return true;
-  }
-  if (typeof conn.downlink === 'number' && conn.downlink > 0 && conn.downlink < 1.5) {
-    return true;
-  }
-  return false;
-}
+
 
 function isNetworkFailure(err: any): boolean {
   if (!err) return false;
@@ -354,7 +346,7 @@ export async function streamMetaAiQuestion({
     return;
   }
 
-  // On slow 2G/3G or Save-Data mobile internet, skip SSE streaming and use compact single-request JSON directly
+  // On slow internet (<= 5 Mbps) or Low-Data mode, skip SSE streaming and use compact single-request JSON directly
   if (lowBandwidth) {
     try {
       const { answer, sources } = await fetchCompactMetaAi({
@@ -367,9 +359,24 @@ export async function streamMetaAiQuestion({
       if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
       onChunk(answer, answer);
       onDone(answer, sources);
-    } catch (err: any) {
+    } catch {
       if (signal?.aborted) return;
-      onError(isNetworkFailure(err) ? formatFriendlyNetworkError() : (err?.message || formatFriendlyNetworkError()));
+      // Seamless browser-side self-answering engine fallback (works without API key or backend)
+      try {
+        const selfRes = await answerWithMetaAiSelfEngine({
+          query: cleanQuery,
+          language,
+          history: compactHistory,
+          lowBandwidth: true,
+          allowDuckDuckGo: false,
+        });
+        if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
+        onChunk(selfRes.answer, selfRes.answer);
+        onDone(selfRes.answer, selfRes.sources);
+      } catch (selfErr: any) {
+        if (signal?.aborted) return;
+        onError(isNetworkFailure(selfErr) ? formatFriendlyNetworkError() : (selfErr?.message || formatFriendlyNetworkError()));
+      }
     }
     return;
   }
@@ -403,10 +410,8 @@ export async function streamMetaAiQuestion({
       const errData = await response.json().catch(() => ({}));
       const status = response.status;
       const friendlyMsg = formatFriendlyHttpError(status, errData?.error);
-      // Only fail immediately for non-retryable client errors like 400/403
-      if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      if (status === 400) {
         serverErrorMessage = friendlyMsg;
-        throw new Error(friendlyMsg);
       }
       throw new Error(friendlyMsg);
     }
@@ -468,10 +473,8 @@ export async function streamMetaAiQuestion({
           clearTimeout(firstChunkTimer);
           firstChunkTimer = undefined;
         }
-        resolved = true;
-        const msg: string = evt.error || 'Failed to retrieve information from Meta AI.';
-        serverErrorMessage = msg;
-        onError(msg);
+        // Trigger seamless fallback to /api/ai/ask or browser-side self engine
+        throw new Error(evt.error || 'STREAM_SERVER_ERROR');
       }
     };
 
@@ -509,7 +512,7 @@ export async function streamMetaAiQuestion({
       return;
     }
 
-    // Automatic fallback to compact /api/ai/ask
+    // Automatic fallback to compact /api/ai/ask, then browser-side self engine
     try {
       const { answer, sources } = await fetchCompactMetaAi({
         query: cleanQuery,
@@ -521,13 +524,27 @@ export async function streamMetaAiQuestion({
       if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
       onChunk(answer, answer);
       onDone(answer, sources);
-    } catch (fallbackErr: any) {
+    } catch {
       if (signal?.aborted) return;
-      onError(
-        isNetworkFailure(fallbackErr)
-          ? formatFriendlyNetworkError()
-          : (fallbackErr?.message || formatFriendlyNetworkError())
-      );
+      try {
+        const selfRes = await answerWithMetaAiSelfEngine({
+          query: cleanQuery,
+          language,
+          history: compactHistory.slice(-2),
+          lowBandwidth: isLowBandwidthConnection(),
+          allowDuckDuckGo: false,
+        });
+        if (safeUserId) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
+        onChunk(selfRes.answer, selfRes.answer);
+        onDone(selfRes.answer, selfRes.sources);
+      } catch (fallbackErr: any) {
+        if (signal?.aborted) return;
+        onError(
+          isNetworkFailure(fallbackErr)
+            ? formatFriendlyNetworkError()
+            : (fallbackErr?.message || formatFriendlyNetworkError())
+        );
+      }
     }
   } finally {
     if (firstChunkTimer) clearTimeout(firstChunkTimer);

@@ -1,6 +1,8 @@
 // Safe HD getUserMedia with audio-first recovery and fallback simulated streams
 // Ensures voice & video calls achieve crystal-clear sound (AEC/NS/AGC) and crisp 720p HD video
 
+import { isLowBandwidthConnection } from './networkSaver';
+
 export const HD_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
   echoCancellation: true,
   noiseSuppression: true,
@@ -10,6 +12,14 @@ export const HD_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
 };
 
 export function getHdVideoConstraints(facingMode: 'user' | 'environment' = 'user'): MediaTrackConstraints {
+  if (isLowBandwidthConnection()) {
+    return {
+      facingMode,
+      width: { ideal: 640, max: 640 },
+      height: { ideal: 360, max: 360 },
+      frameRate: { ideal: 15, max: 18 },
+    };
+  }
   return {
     facingMode,
     width: { ideal: 1280, min: 640 },

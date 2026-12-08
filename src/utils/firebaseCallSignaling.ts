@@ -11,6 +11,7 @@ import {
   limit 
 } from 'firebase/firestore';
 import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
+import { isLowBandwidthConnection } from './networkSaver';
 import { CallSession, User } from '../types';
 
 export const ICE_SERVERS: RTCIceServer[] = [
@@ -63,17 +64,18 @@ export async function tunePeerConnectionQuality(pc: RTCPeerConnection): Promise<
         params.encodings = [{}];
       }
 
+      const lowData = isLowBandwidthConnection();
       if (sender.track.kind === 'video') {
         params.degradationPreference = 'balanced';
         params.encodings[0] = {
           ...params.encodings[0],
-          maxBitrate: 1_500_000, // 1.5 Mbps crisp HD 720p
-          maxFramerate: 30,
+          maxBitrate: lowData ? 280_000 : 1_500_000, // 280 kbps low-data or 1.5 Mbps HD
+          maxFramerate: lowData ? 15 : 30,
         };
       } else if (sender.track.kind === 'audio') {
         params.encodings[0] = {
           ...params.encodings[0],
-          maxBitrate: 64_000, // 64 kbps clear fullband Opus speech
+          maxBitrate: lowData ? 28_000 : 64_000, // 28 kbps low-data or 64 kbps clear Opus
         };
       }
 

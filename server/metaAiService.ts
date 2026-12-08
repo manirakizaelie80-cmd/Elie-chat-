@@ -1,4 +1,6 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { AppLanguage } from '../src/types';
+import { answerWithMetaAiSelfEngine } from '../src/utils/metaAiSelfEngine';
 
 export const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
@@ -10,6 +12,7 @@ export const LANGUAGE_NAMES: Record<string, string> = {
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedAiKey = '';
 let searchGroundingCooldownUntil = 0;
+let geminiModelCooldownUntil = 0;
 
 interface CachedAiResponse {
   answer: string;
@@ -245,9 +248,10 @@ export async function handleMetaAiAsk(req: any, res: any) {
   try {
     const body = await readRequestJson(req);
     const rawQuery = typeof body?.query === 'string' ? body.query.trim() : '';
-    const langCode = typeof body?.language === 'string' && LANGUAGE_NAMES[body.language]
-      ? body.language
-      : 'en';
+    const langCode: AppLanguage =
+      typeof body?.language === 'string' && LANGUAGE_NAMES[body.language]
+        ? (body.language as AppLanguage)
+        : 'en';
     const rawHistory = Array.isArray(body?.history) ? body.history : [];
     const lowBandwidth = Boolean(body?.lowBandwidth);
 
@@ -256,14 +260,6 @@ export async function handleMetaAiAsk(req: any, res: any) {
     }
     if (rawQuery.length > 2000) {
       return res.status(400).json({ error: 'Question is too long (maximum 2000 characters).' });
-    }
-
-    const ai = getGeminiClient();
-    if (!ai) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured yet. Please set GEMINI_API_KEY in environment secrets.',
-        code: 'API_KEY_MISSING',
-      });
     }
 
     const canCacheStateless = rawHistory.length === 0;
@@ -276,6 +272,30 @@ export async function handleMetaAiAsk(req: any, res: any) {
         language: langCode,
         cached: true,
       });
+    }
+
+    const runSelfFallback = async () => {
+      const selfRes = await answerWithMetaAiSelfEngine({
+        query: rawQuery,
+        language: langCode,
+        history: rawHistory,
+        lowBandwidth,
+        allowDuckDuckGo: true,
+      });
+      if (canCacheStateless && selfRes.answer) {
+        setCachedAiResponse(cacheKey, { answer: selfRes.answer, sources: selfRes.sources });
+      }
+      return res.status(200).json({
+        answer: selfRes.answer,
+        sources: selfRes.sources,
+        language: langCode,
+        engine: selfRes.engine,
+      });
+    };
+
+    const ai = Date.now() > geminiModelCooldownUntil ? getGeminiClient() : null;
+    if (!ai) {
+      return await runSelfFallback();
     }
 
     const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory, lowBandwidth);
@@ -302,36 +322,40 @@ export async function handleMetaAiAsk(req: any, res: any) {
       });
     };
 
-    let response;
-    const trySearch = !lowBandwidth && Date.now() > searchGroundingCooldownUntil;
     try {
-      response = await callHydrogen(trySearch, trySearch ? 5500 : 15000);
-    } catch (err: any) {
-      if (trySearch && isRetryableModelErr(err)) {
-        searchGroundingCooldownUntil = Date.now() + 5 * 60 * 1000;
-        response = await callHydrogen(false, 15000);
-      } else {
-        throw err;
+      let response;
+      const trySearch = !lowBandwidth && Date.now() > searchGroundingCooldownUntil;
+      try {
+        response = await callHydrogen(trySearch, trySearch ? 4500 : 10000);
+      } catch (err: any) {
+        if (trySearch && isRetryableModelErr(err)) {
+          searchGroundingCooldownUntil = Date.now() + 5 * 60 * 1000;
+          response = await callHydrogen(false, 10000);
+        } else {
+          throw err;
+        }
       }
-    }
 
-    const answer = response.text?.trim();
-    if (!answer) {
-      return res.status(502).json({
-        error: 'The AI did not return a text response. Please try rephrasing your question.',
+      const answer = response.text?.trim();
+      if (!answer) {
+        return await runSelfFallback();
+      }
+
+      const sources = extractGroundingSources(response.candidates?.[0]?.groundingMetadata?.groundingChunks);
+      if (canCacheStateless) {
+        setCachedAiResponse(cacheKey, { answer, sources });
+      }
+
+      return res.status(200).json({
+        answer,
+        sources,
+        language: langCode,
       });
+    } catch (geminiErr: any) {
+      console.warn('Meta AI Gemini unavailable, answering via self engine:', geminiErr?.message || geminiErr);
+      geminiModelCooldownUntil = Date.now() + 2 * 60 * 1000;
+      return await runSelfFallback();
     }
-
-    const sources = extractGroundingSources(response.candidates?.[0]?.groundingMetadata?.groundingChunks);
-    if (canCacheStateless) {
-      setCachedAiResponse(cacheKey, { answer, sources });
-    }
-
-    return res.status(200).json({
-      answer,
-      sources,
-      language: langCode,
-    });
   } catch (err: any) {
     console.error('Meta AI endpoint error:', err);
     const mapped = mapGeminiError(err);
@@ -345,9 +369,10 @@ export async function handleMetaAiAsk(req: any, res: any) {
 export async function handleMetaAiStream(req: any, res: any) {
   const body = await readRequestJson(req);
   const rawQuery = typeof body?.query === 'string' ? body.query.trim() : '';
-  const langCode = typeof body?.language === 'string' && LANGUAGE_NAMES[body.language]
-    ? body.language
-    : 'en';
+  const langCode: AppLanguage =
+    typeof body?.language === 'string' && LANGUAGE_NAMES[body.language]
+      ? (body.language as AppLanguage)
+      : 'en';
   const rawHistory = Array.isArray(body?.history) ? body.history : [];
   const lowBandwidth = Boolean(body?.lowBandwidth);
 
@@ -356,14 +381,6 @@ export async function handleMetaAiStream(req: any, res: any) {
   }
   if (rawQuery.length > 2000) {
     return res.status(400).json({ error: 'Question is too long (maximum 2000 characters).' });
-  }
-
-  const ai = getGeminiClient();
-  if (!ai) {
-    return res.status(503).json({
-      error: 'Gemini API key is not configured yet. Please set GEMINI_API_KEY in environment secrets.',
-      code: 'API_KEY_MISSING',
-    });
   }
 
   res.statusCode = 200;
@@ -409,6 +426,33 @@ export async function handleMetaAiStream(req: any, res: any) {
         cached: true,
       });
       return res.end();
+    }
+
+    const streamSelfFallback = async () => {
+      const selfRes = await answerWithMetaAiSelfEngine({
+        query: rawQuery,
+        language: langCode,
+        history: rawHistory,
+        lowBandwidth,
+        allowDuckDuckGo: true,
+      });
+      if (canCacheStateless && selfRes.answer) {
+        setCachedAiResponse(cacheKey, { answer: selfRes.answer, sources: selfRes.sources });
+      }
+      sendSse({ type: 'chunk', text: selfRes.answer });
+      sendSse({
+        type: 'done',
+        answer: selfRes.answer,
+        sources: selfRes.sources,
+        language: langCode,
+        engine: selfRes.engine,
+      });
+      return res.end();
+    };
+
+    const ai = Date.now() > geminiModelCooldownUntil ? getGeminiClient() : null;
+    if (!ai) {
+      return await streamSelfFallback();
     }
 
     const { systemInstruction, contents } = buildMetaAiRequest(langCode, rawQuery, rawHistory, lowBandwidth);
@@ -496,76 +540,27 @@ export async function handleMetaAiStream(req: any, res: any) {
 
     const trySearch = !lowBandwidth && Date.now() > searchGroundingCooldownUntil;
     try {
-      await runHydrogenStream(trySearch, trySearch ? 4500 : 12000);
+      await runHydrogenStream(trySearch, trySearch ? 4500 : 10000);
     } catch (err: any) {
       if (!fullAnswer.trim() && !clientClosed) {
         if (trySearch && isRetryableModelErr(err)) {
           searchGroundingCooldownUntil = Date.now() + 5 * 60 * 1000;
           try {
-            await runHydrogenStream(false, 12000);
-          } catch (fallbackErr: any) {
-            if (!fullAnswer.trim() && isRetryableModelErr(fallbackErr)) {
-              const directResp = await withHardTimeout(
-                ai.models.generateContent({
-                  model: 'gemini-4-hydrogen',
-                  contents,
-                  config: {
-                    systemInstruction,
-                    ...(lowBandwidth ? { maxOutputTokens: 1200 } : {}),
-                    thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                  },
-                }),
-                15000,
-                'MODEL_TIMEOUT'
-              );
-              const directText = directResp.text?.trim() || '';
-              if (directText) {
-                fullAnswer = directText;
-                sendSse({ type: 'chunk', text: directText });
-              } else {
-                throw fallbackErr;
-              }
-            } else {
-              throw fallbackErr;
-            }
+            await runHydrogenStream(false, 10000);
+          } catch {
+            // Fall through to self engine below
           }
-        } else if (isRetryableModelErr(err)) {
-          const directResp = await withHardTimeout(
-            ai.models.generateContent({
-              model: 'gemini-4-hydrogen',
-              contents,
-              config: {
-                systemInstruction,
-                ...(lowBandwidth ? { maxOutputTokens: 1200 } : {}),
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              },
-            }),
-            15000,
-            'MODEL_TIMEOUT'
-          );
-          const directText = directResp.text?.trim() || '';
-          if (directText) {
-            fullAnswer = directText;
-            sendSse({ type: 'chunk', text: directText });
-          } else {
-            throw err;
-          }
-        } else {
-          throw err;
         }
       }
     }
 
     const finalAnswer = fullAnswer.trim();
-    if (!finalAnswer) {
-      sendSse({
-        type: 'error',
-        error: 'The AI did not return a text response. Please try rephrasing your question.',
-      });
-      return res.end();
+    if (!finalAnswer && !clientClosed) {
+      geminiModelCooldownUntil = Date.now() + 2 * 60 * 1000;
+      return await streamSelfFallback();
     }
 
-    if (canCacheStateless) {
+    if (canCacheStateless && finalAnswer) {
       setCachedAiResponse(cacheKey, { answer: finalAnswer, sources });
     }
     sendSse({
@@ -576,7 +571,29 @@ export async function handleMetaAiStream(req: any, res: any) {
     });
     return res.end();
   } catch (err: any) {
-    console.error('Meta AI stream error:', err);
+    console.warn('Meta AI stream Gemini error, falling back to self engine:', err?.message || err);
+    if (!clientClosed) {
+      try {
+        const selfRes = await answerWithMetaAiSelfEngine({
+          query: rawQuery,
+          language: langCode,
+          history: rawHistory,
+          lowBandwidth,
+          allowDuckDuckGo: true,
+        });
+        sendSse({ type: 'chunk', text: selfRes.answer });
+        sendSse({
+          type: 'done',
+          answer: selfRes.answer,
+          sources: selfRes.sources,
+          language: langCode,
+          engine: selfRes.engine,
+        });
+        return res.end();
+      } catch {
+        // fall through to mapped error
+      }
+    }
     const mapped = mapGeminiError(err);
     sendSse({
       type: 'error',

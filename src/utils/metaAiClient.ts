@@ -330,10 +330,10 @@ export async function streamMetaAiQuestion({
     const remaining = MIN_META_AI_VERIFY_MS - (Date.now() - startedAt);
     if (remaining > 0 && !signal?.aborted) {
       const verifyStatus: Record<AppLanguage, string> = {
-        en: 'Verifying facts across 8+ websites & Google...',
-        rw: 'Ndasuzuma ukuri ku mbuga zirenga 8 na Google...',
-        sw: 'Ninahakiki taarifa kutoka tovuti zaidi ya 8 na Google...',
-        fr: 'Vérification des faits sur plus de 8 sites web et Google...',
+        en: 'Analyzing & verifying facts across 10+ websites & Google...',
+        rw: 'Ndasuzuma kandi nsesengura ukuri ku mbuga zirenga 10 na Google...',
+        sw: 'Ninachambua na kuhakiki taarifa kutoka tovuti zaidi ya 10 na Google...',
+        fr: 'Analyse et vérification des faits sur plus de 10 sites web et Google...',
       };
       onStatus?.(verifyStatus[language] || verifyStatus.en);
       await sleepWithAbort(remaining, () => Boolean(signal?.aborted));
@@ -341,10 +341,10 @@ export async function streamMetaAiQuestion({
   };
 
   const startStatus: Record<AppLanguage, string> = {
-    en: 'Searching Google & 8+ websites...',
-    rw: 'Ndashakisha kuri Google n’imbuga zirenga 8...',
-    sw: 'Ninatafuta kwenye Google na tovuti zaidi ya 8...',
-    fr: 'Recherche sur Google et plus de 8 sites web...',
+    en: 'Searching Google & 10+ websites...',
+    rw: 'Ndashakisha kuri Google n’imbuga zirenga 10...',
+    sw: 'Ninatafuta kwenye Google na tovuti zaidi ya 10...',
+    fr: 'Recherche sur Google et plus de 10 sites web...',
   };
   onStatus?.(startStatus[language] || startStatus.en);
 

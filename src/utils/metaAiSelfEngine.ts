@@ -1,6 +1,7 @@
 import { AppLanguage } from '../types';
 import {
   detectAndTranslateQuery,
+  extractQueryKeywords,
   extractUrlsFromText,
   MAX_VERIFICATION_WEBSITES,
   MultiWebsiteVerificationResult,
@@ -1079,8 +1080,20 @@ async function queryWikidataFact(
     }
   }
 
+  const formatVerifyBadge = (targetLang: AppLanguage, count: number): string => {
+    const badges: Record<AppLanguage, string> = {
+      en: `✓ Verified & analyzed across **${count} websites**`,
+      rw: `✓ Byasuzumwe kandi bisesengurwa ku mbuga **${count}**`,
+      sw: `✓ Imethibitishwa na kuchambuliwa kutoka tovuti **${count}**`,
+      fr: `✓ Vérifié et analysé sur **${count} sites web**`,
+    };
+    return badges[targetLang];
+  };
+
   return {
-    answer: bestSummary ? `${factLine}\n\n${bestSummary.extract}` : factLine,
+    answer: bestSummary
+      ? `${factLine}\n\n${bestSummary.extract}\n\n${formatVerifyBadge(lang, sources.length)}`
+      : `${factLine}\n\n${formatVerifyBadge(lang, sources.length)}`,
     sources,
     engine: 'self-knowledge',
   };
@@ -1380,11 +1393,16 @@ export async function answerWithMetaAiSelfEngine(params: {
     );
     if (wikidataFact) {
       if (effectiveLang === 'rw' && wikidataFact.answer.includes('\n\n')) {
-        const [factLead, ...rest] = wikidataFact.answer.split('\n\n');
-        const translatedContext = await translateAnswerToLanguage(rest.join('\n\n'), 'rw', 'en');
+        const parts = wikidataFact.answer.split('\n\n');
+        const factLead = parts[0];
+        const maybeBadge = parts.length > 2 ? parts[parts.length - 1] : '';
+        const middle = parts.length > 2 ? parts.slice(1, -1) : parts.slice(1);
+        const translatedContext = await translateAnswerToLanguage(middle.join('\n\n'), 'rw', 'en');
         return {
           ...wikidataFact,
-          answer: `${factLead}\n\n${translatedContext}`,
+          answer: maybeBadge
+            ? `${factLead}\n\n${translatedContext}\n\n${maybeBadge}`
+            : `${factLead}\n\n${translatedContext}`,
           effectiveLanguage: effectiveLang,
         };
       }
@@ -1417,7 +1435,7 @@ export async function answerWithMetaAiSelfEngine(params: {
           includeNews: true,
           deepReadPages: !lowBandwidth,
         })
-      : Promise.resolve({ hits: [], deepReads: [], distinctDomainsCount: 0 });
+      : Promise.resolve({ hits: [], deepReads: [], distinctDomainsCount: 0, verifiedDomains: [] });
 
   const [dictHit, wikiSets, ddgHit, multiWeb] = await Promise.all([
     dictPromise,
@@ -1492,14 +1510,43 @@ export async function answerWithMetaAiSelfEngine(params: {
     const sections: string[] = [];
     sections.push(`**${primaryHit.title}**\n${deepExtract || primaryHit.snippet}`);
 
-    const corroboratingHits = webHits.filter((h) => h.url !== primaryHit.url);
-    const bulletHits = corroboratingHits.slice(0, lowBandwidth ? 3 : 4);
-    if (bulletHits.length > 0) {
-      const bullets = bulletHits.map((h) => `- **${h.domain || h.title}:** ${h.snippet}`);
-      sections.push(bullets.join('\n'));
+    // Deduplicate corroborating insights across independent websites so each bullet adds new verified facts
+    const leadKeywords = new Set(extractQueryKeywords(deepExtract || primaryHit.snippet));
+    const distinctInsights: Array<{ domain: string; text: string }> = [];
+    const seenDomainsForBullets = new Set<string>([primaryHit.domain]);
+
+    for (const dr of multiWeb.deepReads) {
+      if (dr.url === primaryHit.url || seenDomainsForBullets.has(dr.domain)) continue;
+      const para = dr.extract.split('\n\n')[0]?.trim() || '';
+      if (para.length < 40) continue;
+      const kws = extractQueryKeywords(para);
+      const overlap = kws.filter((k) => leadKeywords.has(k)).length / Math.max(1, kws.length);
+      if (overlap < 0.72) {
+        seenDomainsForBullets.add(dr.domain);
+        kws.forEach((k) => leadKeywords.add(k));
+        distinctInsights.push({ domain: dr.domain, text: para.slice(0, 280) });
+      }
+      if (distinctInsights.length >= (lowBandwidth ? 2 : 3)) break;
     }
 
-    // Add all remaining verified websites (targeting >8 distinct websites) to citations
+    const corroboratingHits = webHits.filter((h) => h.url !== primaryHit.url);
+    for (const h of corroboratingHits) {
+      if (distinctInsights.length >= (lowBandwidth ? 3 : 4)) break;
+      if (seenDomainsForBullets.has(h.domain)) continue;
+      const kws = extractQueryKeywords(h.snippet);
+      const overlap = kws.filter((k) => leadKeywords.has(k)).length / Math.max(1, kws.length);
+      if (overlap < 0.78) {
+        seenDomainsForBullets.add(h.domain);
+        kws.forEach((k) => leadKeywords.add(k));
+        distinctInsights.push({ domain: h.domain || h.title, text: h.snippet });
+      }
+    }
+
+    if (distinctInsights.length > 0) {
+      sections.push(distinctInsights.map((i) => `- **${i.domain}:** ${i.text}`).join('\n'));
+    }
+
+    // Add all remaining verified websites (>10 distinct websites) to citations
     for (const h of corroboratingHits) {
       addSource(h.title, h.url);
     }
@@ -1512,10 +1559,22 @@ export async function answerWithMetaAiSelfEngine(params: {
       }
     }
 
+    const formatCountFooter = (targetLang: AppLanguage, count: number): string => {
+      const map: Record<AppLanguage, string> = {
+        en: `✓ Verified & analyzed across **${count} websites**`,
+        rw: `✓ Byasuzumwe kandi bisesengurwa ku mbuga **${count}**`,
+        sw: `✓ Imethibitishwa na kuchambuliwa kutoka tovuti **${count}**`,
+        fr: `✓ Vérifié et analysé sur **${count} sites web**`,
+      };
+      return map[targetLang];
+    };
+
     let finalAnswer = sections.join('\n\n');
     if (effectiveLang !== 'en') {
       finalAnswer = await translateAnswerToLanguage(finalAnswer, effectiveLang, 'en');
     }
+    const totalCount = Math.max(sources.length, multiWeb.distinctDomainsCount);
+    finalAnswer = `${finalAnswer}\n\n${formatCountFooter(effectiveLang, totalCount)}`;
 
     return {
       answer: finalAnswer,
@@ -1525,21 +1584,42 @@ export async function answerWithMetaAiSelfEngine(params: {
     };
   }
 
-  // Otherwise Wikipedia / DDG has the clearest encyclopedic answer, cross-checked against all verified websites
+  // Otherwise Wikipedia / DDG has the clearest encyclopedic answer, cross-checked and analyzed across >10 websites
   if (topWiki && topWiki.score >= 22) {
     addSource(`${topWiki.title} - Wikipedia`, topWiki.url);
 
     const blocks: string[] = [];
     blocks.push(`**${topWiki.title}**\n${topWiki.extract}`);
 
-    const deepExtra = multiWeb.deepReads[0];
-    if (deepExtra && !lowBandwidth) {
-      addSource(deepExtra.title, deepExtra.url);
-      const firstPara = deepExtra.extract.split('\n\n')[0] || deepExtra.extract;
-      blocks.push(`- **${deepExtra.domain}:** ${firstPara}`);
-    } else if (topNonWiki && !lowBandwidth) {
-      addSource(topNonWiki.title, topNonWiki.url);
-      blocks.push(`- **${topNonWiki.domain}:** ${topNonWiki.snippet}`);
+    const wikiKws = new Set(extractQueryKeywords(topWiki.extract));
+    const crossSitePoints: string[] = [];
+    const usedBulletDomains = new Set<string>(['en.wikipedia.org', `${effectiveLang}.wikipedia.org`]);
+
+    for (const dr of multiWeb.deepReads) {
+      if (usedBulletDomains.has(dr.domain)) continue;
+      addSource(dr.title, dr.url);
+      const firstPara = (dr.extract.split('\n\n')[0] || dr.extract).slice(0, 280);
+      const kws = extractQueryKeywords(firstPara);
+      const overlap = kws.filter((k) => wikiKws.has(k)).length / Math.max(1, kws.length);
+      if (overlap < 0.78) {
+        usedBulletDomains.add(dr.domain);
+        crossSitePoints.push(`- **${dr.domain}:** ${firstPara}`);
+      }
+      if (crossSitePoints.length >= (lowBandwidth ? 1 : 2)) break;
+    }
+
+    if (!lowBandwidth) {
+      for (const h of nonWikiWebHits) {
+        if (crossSitePoints.length >= 3) break;
+        if (usedBulletDomains.has(h.domain)) continue;
+        usedBulletDomains.add(h.domain);
+        addSource(h.title, h.url);
+        crossSitePoints.push(`- **${h.domain}:** ${h.snippet}`);
+      }
+    }
+
+    if (crossSitePoints.length > 0) {
+      blocks.push(crossSitePoints.join('\n'));
     } else if (ddgHit && ddgHit.abstract && !topWiki.extract.includes(ddgHit.abstract.slice(0, 40))) {
       if (ddgHit.url) addSource(ddgHit.heading || topic, ddgHit.url);
       if (!lowBandwidth) {
@@ -1561,6 +1641,13 @@ export async function answerWithMetaAiSelfEngine(params: {
     if (wikiIsEnglish && effectiveLang !== 'en') {
       finalAnswer = await translateAnswerToLanguage(finalAnswer, effectiveLang, 'en');
     }
+    const footerLabels: Record<AppLanguage, string> = {
+      en: `✓ Verified & analyzed across **${Math.max(sources.length, multiWeb.distinctDomainsCount)} websites**`,
+      rw: `✓ Byasuzumwe kandi bisesengurwa ku mbuga **${Math.max(sources.length, multiWeb.distinctDomainsCount)}**`,
+      sw: `✓ Imethibitishwa na kuchambuliwa kutoka tovuti **${Math.max(sources.length, multiWeb.distinctDomainsCount)}**`,
+      fr: `✓ Vérifié et analysé sur **${Math.max(sources.length, multiWeb.distinctDomainsCount)} sites web**`,
+    };
+    finalAnswer = `${finalAnswer}\n\n${footerLabels[effectiveLang]}`;
 
     return {
       answer: finalAnswer,

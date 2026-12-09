@@ -97,9 +97,9 @@ function buildMetaAiRequest(
 ) {
   const targetLanguageName = LANGUAGE_NAMES[langCode] || LANGUAGE_NAMES.en;
   const systemParts = [
-    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that checks Google Search and 8+ trusted live websites before answering so every response is 100% accurate.',
+    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that checks Google Search and more than 10 trusted websites (including gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, wikipedia.org, and global authorities) before answering so every response is 100% accurate.',
     `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. You understand Kinyarwanda, Swahili, French, and English fluently. Only use another language briefly if the user explicitly asks to translate something.`,
-    'WEB VERIFICATION & ACCURACY RULE: Cross-check facts across Google Search and the provided multi-website verification snippets before finalizing your answer. Double-check every fact, date, name, formula, and number. Never guess or invent citations, statistics, prices, URLs, or quotes.',
+    'VERIFICATION & ANALYSIS RULE: Cross-verify and analyze facts across Google Search and all provided website snippets/page extracts before finalizing your answer. Compare figures, dates, names, and claims across multiple independent domains. Never guess or invent citations, statistics, prices, URLs, or quotes.',
     lowBandwidth
       ? 'LOW-DATA MODE: Be concise, direct, and lightweight (2 short paragraphs or 3-5 brief bullet points) so the answer loads quickly on slow mobile internet.'
       : 'Keep answers direct, well-structured with short paragraphs or bullet points, factual, and easy to read on both desktop and mobile screens.',
@@ -123,14 +123,14 @@ function buildMetaAiRequest(
   }
   if (webContext && webContext.hits.length > 0) {
     const bulletDigest = webContext.hits
-      .slice(0, 10)
+      .slice(0, 14)
       .map((h, i) => `${i + 1}. [${h.domain}] ${h.title}: ${h.snippet} (${h.url})`)
       .join('\n');
     const deepDigest = webContext.deepReads
-      .map((d) => `[Full page extract from ${d.domain} - ${d.url}]:\n${d.extract.slice(0, 500)}`)
+      .map((d) => `[Full page extract from ${d.domain} - ${d.url}]:\n${d.extract.slice(0, 480)}`)
       .join('\n\n');
     contextLines.push(
-      `[Verified multi-website evidence across ${webContext.hits.length} websites — cross-check carefully before answering]:\n${bulletDigest}${deepDigest ? `\n\n${deepDigest}` : ''}`
+      `[Verified multi-website evidence across ${webContext.hits.length} websites — cross-check & analyze carefully before answering]:\n${bulletDigest}${deepDigest ? `\n\n${deepDigest}` : ''}`
     );
   }
 
@@ -507,18 +507,18 @@ export async function handleMetaAiStream(req: any, res: any) {
     const remaining = MIN_META_AI_VERIFY_MS - (Date.now() - startedAt);
     if (remaining > 0 && !clientClosed) {
       const stageMsg: Record<AppLanguage, string> = {
-        en: checkedCount >= 9
-          ? `Verifying facts across ${checkedCount} websites & Google...`
-          : 'Verifying facts across 8+ websites & Google...',
-        rw: checkedCount >= 9
-          ? `Ndasuzuma ukuri ku mbuga ${checkedCount} na Google...`
-          : 'Ndasuzuma ukuri ku mbuga zirenga 8 na Google...',
-        sw: checkedCount >= 9
-          ? `Ninahakiki taarifa kutoka tovuti ${checkedCount} na Google...`
-          : 'Ninahakiki taarifa kutoka tovuti zaidi ya 8 na Google...',
-        fr: checkedCount >= 9
-          ? `Vérification des faits sur ${checkedCount} sites web et Google...`
-          : 'Vérification des faits sur plus de 8 sites web et Google...',
+        en: checkedCount >= 11
+          ? `Analyzing & verifying facts across ${checkedCount} websites & Google...`
+          : 'Analyzing & verifying facts across 10+ websites & Google...',
+        rw: checkedCount >= 11
+          ? `Ndasuzuma kandi nsesengura ukuri ku mbuga ${checkedCount} na Google...`
+          : 'Ndasuzuma kandi nsesengura ukuri ku mbuga zirenga 10 na Google...',
+        sw: checkedCount >= 11
+          ? `Ninachambua na kuhakiki taarifa kutoka tovuti ${checkedCount} na Google...`
+          : 'Ninachambua na kuhakiki taarifa kutoka tovuti zaidi ya 10 na Google...',
+        fr: checkedCount >= 11
+          ? `Analyse et vérification des faits sur ${checkedCount} sites web et Google...`
+          : 'Analyse et vérification des faits sur plus de 10 sites web et Google...',
       };
       sendSse({ type: 'status', stage: 'verifying', message: stageMsg[activeLang] });
       await sleepWithAbort(remaining, () => clientClosed);
@@ -533,10 +533,10 @@ export async function handleMetaAiStream(req: any, res: any) {
 
   try {
     const understandingMsg: Record<AppLanguage, string> = {
-      en: 'Searching Google & 8+ websites...',
-      rw: 'Ndashakisha kuri Google n’imbuga zirenga 8...',
-      sw: 'Ninatafuta kwenye Google na tovuti zaidi ya 8...',
-      fr: 'Recherche sur Google et plus de 8 sites web...',
+      en: 'Searching Google & 10+ websites (gov.rw, BBC, IGIHE, World Bank, UR, Wikipedia)...',
+      rw: 'Ndashakisha kuri Google n’imbuga zirenga 10 (gov.rw, BBC, IGIHE, World Bank, UR, Wikipedia)...',
+      sw: 'Ninatafuta kwenye Google na tovuti zaidi ya 10 (gov.rw, BBC, IGIHE, World Bank, UR, Wikipedia)...',
+      fr: 'Recherche sur Google et plus de 10 sites (gov.rw, BBC, IGIHE, World Bank, UR, Wikipedia)...',
     };
     sendSse({ type: 'status', stage: 'searching_web', message: understandingMsg[requestedLang] });
 

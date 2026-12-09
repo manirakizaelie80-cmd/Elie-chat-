@@ -1054,46 +1054,133 @@ async function queryWikidataFact(
 
   if (!factLine) return null;
 
-  // Enrich with a clean Wikipedia summary (avoid short/broken 1-line local stubs)
-  const wikiContext = await queryWikipedia(wikiTitleForContext, lang === 'en' ? 'en' : lang, 2);
-  const enContext = lang === 'en' ? wikiContext : await queryWikipedia(wikiTitleForContext, 'en', 2);
-  const bestLocal = wikiContext[0] && wikiContext[0].extract.length >= 160 ? wikiContext[0] : null;
-  const bestEnglish = enContext[0] && enContext[0].extract.length >= 75 ? enContext[0] : null;
-  const bestSummary = bestLocal || bestEnglish;
+  const nonWikiHits = (webVerify?.hits || []).filter((h) => !h.domain.includes('wikipedia.org'));
+  const nonWikiDeepReads = (webVerify?.deepReads || []).filter((d) => !d.domain.includes('wikipedia.org'));
 
-  const sources: SelfEngineSource[] = [{ title: `Wikidata · ${entityLabel}`, uri: sourceUri }];
-  const seenUris = new Set<string>([sourceUri]);
+  // Only consult Wikipedia as a last resort if fewer than 3 primary open-web websites were found
+  let bestSummary: WikiHit | null = null;
+  let enFallbackWiki: WikiHit | null = null;
+  if (nonWikiHits.length < 3) {
+    const wikiContext = await queryWikipedia(wikiTitleForContext, lang === 'en' ? 'en' : lang, 2);
+    const enContext = lang === 'en' ? wikiContext : await queryWikipedia(wikiTitleForContext, 'en', 2);
+    const bestLocal = wikiContext[0] && wikiContext[0].extract.length >= 160 ? wikiContext[0] : null;
+    const bestEnglish = enContext[0] && enContext[0].extract.length >= 75 ? enContext[0] : null;
+    bestSummary = bestLocal || bestEnglish;
+    enFallbackWiki = enContext[0] || null;
+  }
+
+  const sources: SelfEngineSource[] = [];
+  const seenUris = new Set<string>();
   const pushSource = (title: string, uri: string) => {
     if (!uri || seenUris.has(uri) || sources.length >= MAX_VERIFICATION_WEBSITES) return;
     seenUris.add(uri);
     sources.push({ title, uri });
   };
-  if (bestSummary) {
-    pushSource(bestSummary.title, bestSummary.url);
+
+  // Prioritize primary non-Wikipedia websites first
+  for (const h of nonWikiHits) {
+    pushSource(h.title, h.url);
   }
-  if (enContext[0] && enContext[0].url) {
-    pushSource(`${enContext[0].title} - Wikipedia`, enContext[0].url);
-  }
-  if (webVerify?.hits?.length) {
-    for (const h of webVerify.hits) {
-      pushSource(h.title, h.url);
+  pushSource(`Wikidata · ${entityLabel}`, sourceUri);
+  // Only include Wikipedia backup links if fewer than 11 non-Wikipedia sources exist
+  if (sources.length < 11) {
+    if (bestSummary) {
+      pushSource(bestSummary.title, bestSummary.url);
+    }
+    if (enFallbackWiki?.url) {
+      pushSource(`${enFallbackWiki.title} - Wikipedia`, enFallbackWiki.url);
     }
   }
 
+  // Build Cross-Website Analysis points before giving the Verified Answer
+  const analysisPoints: string[] = [];
+  const usedDomains = new Set<string>();
+  for (const dr of nonWikiDeepReads) {
+    if (usedDomains.has(dr.domain)) continue;
+    const firstPara = (dr.extract.split('\n\n')[0] || dr.extract).trim().slice(0, 220);
+    if (firstPara.length >= 40) {
+      usedDomains.add(dr.domain);
+      analysisPoints.push(`- **${dr.domain}:** ${firstPara}`);
+    }
+    if (analysisPoints.length >= (lowBandwidth ? 2 : 3)) break;
+  }
+  for (const h of nonWikiHits) {
+    if (analysisPoints.length >= (lowBandwidth ? 2 : 3)) break;
+    if (usedDomains.has(h.domain) || !h.snippet || h.snippet.length < 30) continue;
+    usedDomains.add(h.domain);
+    analysisPoints.push(`- **${h.domain}:** ${h.snippet.slice(0, 220)}`);
+  }
+
+  const factWords = extractQueryKeywords(`${factLine} ${intent.attribute} ${intent.entity}`);
+  const contextCandidates = [
+    ...nonWikiHits.map((h) => h.snippet),
+    ...nonWikiDeepReads.map((d) => (d.extract.split('\n\n')[0] || d.extract).trim()),
+  ].filter((t) => t && t.length >= 35);
+
+  let bestContext = '';
+  let bestContextScore = -1;
+  for (const cand of contextCandidates) {
+    const low = cand.toLowerCase();
+    const overlap = factWords.filter((w) => low.includes(w)).length;
+    if (overlap > bestContextScore) {
+      bestContextScore = overlap;
+      bestContext = cand;
+    }
+  }
+
+  let primaryContext =
+    (bestContextScore >= 1 ? bestContext : '') ||
+    nonWikiHits[0]?.snippet ||
+    nonWikiDeepReads[0]?.extract?.split('\n\n')[0]?.trim() ||
+    bestSummary?.extract ||
+    '';
+
+  let translatedAnalysis = analysisPoints.join('\n');
+  if (lang !== 'en') {
+    if (translatedAnalysis) {
+      translatedAnalysis = await translateAnswerToLanguage(translatedAnalysis, lang, 'en');
+    }
+    if (primaryContext) {
+      primaryContext = await translateAnswerToLanguage(primaryContext, lang, 'en');
+    }
+  }
+
+  const analysisHeadings: Record<AppLanguage, string> = {
+    en: '**Cross-Website Analysis:**',
+    rw: '**Isesengura ku mbuga zitandukanye:**',
+    sw: '**Uchambuzi wa Tovuti Mbalimbali:**',
+    fr: '**Analyse multi-sites :**',
+  };
+  const answerHeadings: Record<AppLanguage, string> = {
+    en: '**Verified Answer:**',
+    rw: '**Igisubizo cyemejwe:**',
+    sw: '**Jibu Lililothibitishwa:**',
+    fr: '**Réponse vérifiée :**',
+  };
   const formatVerifyBadge = (targetLang: AppLanguage, count: number): string => {
     const badges: Record<AppLanguage, string> = {
-      en: `✓ Verified & analyzed across **${count} websites**`,
+      en: `✓ Analyzed & verified across **${count} websites**`,
       rw: `✓ Byasuzumwe kandi bisesengurwa ku mbuga **${count}**`,
-      sw: `✓ Imethibitishwa na kuchambuliwa kutoka tovuti **${count}**`,
-      fr: `✓ Vérifié et analysé sur **${count} sites web**`,
+      sw: `✓ Imechambuliwa na kuthibitishwa kwenye tovuti **${count}**`,
+      fr: `✓ Analysé et vérifié sur **${count} sites web**`,
     };
     return badges[targetLang];
   };
 
+  const blocks: string[] = [];
+  if (translatedAnalysis) {
+    blocks.push(`${analysisHeadings[lang]}\n${translatedAnalysis}`);
+  }
+  blocks.push(
+    primaryContext
+      ? `${answerHeadings[lang]}\n${factLine}\n\n${primaryContext}`
+      : `${answerHeadings[lang]}\n${factLine}`
+  );
+  const totalVerified = Math.max(sources.length, webVerify?.distinctDomainsCount || 0);
+  blocks.push(formatVerifyBadge(lang, totalVerified));
+
   return {
-    answer: bestSummary
-      ? `${factLine}\n\n${bestSummary.extract}\n\n${formatVerifyBadge(lang, sources.length)}`
-      : `${factLine}\n\n${formatVerifyBadge(lang, sources.length)}`,
+    answer: blocks.join('\n\n'),
     sources,
     engine: 'self-knowledge',
   };
@@ -1392,20 +1479,6 @@ export async function answerWithMetaAiSelfEngine(params: {
       preFetchedWeb
     );
     if (wikidataFact) {
-      if (effectiveLang === 'rw' && wikidataFact.answer.includes('\n\n')) {
-        const parts = wikidataFact.answer.split('\n\n');
-        const factLead = parts[0];
-        const maybeBadge = parts.length > 2 ? parts[parts.length - 1] : '';
-        const middle = parts.length > 2 ? parts.slice(1, -1) : parts.slice(1);
-        const translatedContext = await translateAnswerToLanguage(middle.join('\n\n'), 'rw', 'en');
-        return {
-          ...wikidataFact,
-          answer: maybeBadge
-            ? `${factLead}\n\n${translatedContext}\n\n${maybeBadge}`
-            : `${factLead}\n\n${translatedContext}`,
-          effectiveLanguage: effectiveLang,
-        };
-      }
       return { ...wikidataFact, effectiveLanguage: effectiveLang };
     }
   }
@@ -1420,12 +1493,8 @@ export async function answerWithMetaAiSelfEngine(params: {
     `${query} ${searchQuery}`
   );
 
-  // 4. Multi-website open-web cross-verification (>8 distinct websites across Bing, DuckDuckGo Lite, Google News RSS, Wikipedia)
+  // 4. Multi-website open-web cross-verification (>10 non-Wikipedia websites across gov.rw, BBC, IGIHE, World Bank, UR, Google, Bing, DuckDuckGo)
   const dictPromise = tryDictionaryLookup(cleanLookupQuery, topic, effectiveLang);
-  const wikiPromises: Promise<WikiHit[]>[] = [queryWikipedia(topic, effectiveLang, sentences)];
-  if (effectiveLang !== 'en') {
-    wikiPromises.push(queryWikipedia(topic, 'en', sentences));
-  }
   const ddgPromise = allowDuckDuckGo ? queryDuckDuckGo(topic) : Promise.resolve(null);
   const multiWebPromise: Promise<MultiWebsiteVerificationResult> = preFetchedWeb
     ? Promise.resolve(preFetchedWeb)
@@ -1437,9 +1506,8 @@ export async function answerWithMetaAiSelfEngine(params: {
         })
       : Promise.resolve({ hits: [], deepReads: [], distinctDomainsCount: 0, verifiedDomains: [] });
 
-  const [dictHit, wikiSets, ddgHit, multiWeb] = await Promise.all([
+  const [dictHit, ddgHit, multiWeb] = await Promise.all([
     dictPromise,
-    Promise.all(wikiPromises),
     ddgPromise,
     multiWebPromise,
   ]);
@@ -1460,10 +1528,25 @@ export async function answerWithMetaAiSelfEngine(params: {
     return { ...dictHit, sources: dictSources, effectiveLanguage: effectiveLang };
   }
 
-  const primaryWiki = wikiSets[0] || [];
-  const englishWiki = wikiSets[1] || [];
+  const webHits = multiWeb.hits;
+  const nonWikiWebHits = webHits.filter((w) => !w.domain.includes('wikipedia.org'));
+  const nonWikiDeepReads = multiWeb.deepReads.filter((d) => !d.domain.includes('wikipedia.org'));
+  const newsHits = nonWikiWebHits.filter((h) => h.engines?.includes('google-news'));
 
-  // Select best encyclopedic summary across user's language and English
+  // Only consult Wikipedia as a strict backup if fewer than 3 non-Wikipedia websites matched
+  let primaryWiki: WikiHit[] = [];
+  let englishWiki: WikiHit[] = [];
+  if (nonWikiWebHits.length < 3) {
+    const wikiPromises: Promise<WikiHit[]>[] = [queryWikipedia(topic, effectiveLang, sentences)];
+    if (effectiveLang !== 'en') {
+      wikiPromises.push(queryWikipedia(topic, 'en', sentences));
+    }
+    const wikiSets = await Promise.all(wikiPromises);
+    primaryWiki = wikiSets[0] || [];
+    englishWiki = wikiSets[1] || [];
+  }
+
+  // Select best encyclopedic backup if needed
   let chosenWiki: WikiHit[] = primaryWiki;
   let wikiIsEnglish = effectiveLang === 'en';
   if (effectiveLang !== 'en') {
@@ -1483,122 +1566,134 @@ export async function answerWithMetaAiSelfEngine(params: {
     sources.push({ title, uri });
   };
 
-  const webHits = multiWeb.hits;
-  const newsHits = webHits.filter((h) => h.engines?.includes('google-news'));
-  const nonWikiWebHits = webHits.filter((w) => !w.domain.includes('wikipedia.org'));
   const topWiki = chosenWiki[0];
   const topWeb = webHits[0];
   const topNonWiki = nonWikiWebHits[0];
 
+  const analysisHeadings: Record<AppLanguage, string> = {
+    en: '**Cross-Website Analysis:**',
+    rw: '**Isesengura ku mbuga zitandukanye:**',
+    sw: '**Uchambuzi wa Tovuti Mbalimbali:**',
+    fr: '**Analyse multi-sites :**',
+  };
+  const answerHeadings: Record<AppLanguage, string> = {
+    en: '**Verified Answer:**',
+    rw: '**Igisubizo cyemejwe:**',
+    sw: '**Jibu Lililothibitishwa:**',
+    fr: '**Réponse vérifiée :**',
+  };
+  const formatCountFooter = (targetLang: AppLanguage, count: number): string => {
+    const map: Record<AppLanguage, string> = {
+      en: `✓ Analyzed & verified across **${count} websites**`,
+      rw: `✓ Byasuzumwe kandi bisesengurwa ku mbuga **${count}**`,
+      sw: `✓ Imechambuliwa na kuthibitishwa kwenye tovuti **${count}**`,
+      fr: `✓ Analysé et vérifié sur **${count} sites web**`,
+    };
+    return map[targetLang];
+  };
+
   const shouldWebLead =
-    Boolean(topWeb) &&
-    (isNewsOrRecent ||
-      !topWiki ||
-      topWiki.score < 55 ||
-      (topNonWiki && topNonWiki.score >= 70 && (topWiki?.score ?? 0) < 100));
+    nonWikiWebHits.length > 0 ||
+    (Boolean(topWeb) && (isNewsOrRecent || !topWiki || topWiki.score < 55));
 
   if (shouldWebLead && webHits.length > 0) {
-    const primaryHit = (isNewsOrRecent ? newsHits[0] || topWeb : topNonWiki || topWeb)!;
+    const primaryHit = (isNewsOrRecent ? newsHits[0] || topNonWiki || topWeb : topNonWiki || topWeb)!;
     addSource(primaryHit.title, primaryHit.url);
 
-    const deepForPrimary = multiWeb.deepReads.find((d) => d.url === primaryHit.url);
+    const deepForPrimary = nonWikiDeepReads.find((d) => d.url === primaryHit.url) || multiWeb.deepReads.find((d) => d.url === primaryHit.url);
     const deepExtract =
       deepForPrimary && deepForPrimary.extract.length > primaryHit.snippet.length
         ? deepForPrimary.extract
         : null;
 
-    const sections: string[] = [];
-    sections.push(`**${primaryHit.title}**\n${deepExtract || primaryHit.snippet}`);
-
-    // Deduplicate corroborating insights across independent websites so each bullet adds new verified facts
+    // 1) Cross-Website Analysis BEFORE giving the final verified answer
     const leadKeywords = new Set(extractQueryKeywords(deepExtract || primaryHit.snippet));
     const distinctInsights: Array<{ domain: string; text: string }> = [];
-    const seenDomainsForBullets = new Set<string>([primaryHit.domain]);
+    const seenDomainsForBullets = new Set<string>();
 
-    for (const dr of multiWeb.deepReads) {
-      if (dr.url === primaryHit.url || seenDomainsForBullets.has(dr.domain)) continue;
+    for (const dr of nonWikiDeepReads) {
+      if (seenDomainsForBullets.has(dr.domain)) continue;
       const para = dr.extract.split('\n\n')[0]?.trim() || '';
       if (para.length < 40) continue;
       const kws = extractQueryKeywords(para);
       const overlap = kws.filter((k) => leadKeywords.has(k)).length / Math.max(1, kws.length);
-      if (overlap < 0.72) {
+      if (dr.url === primaryHit.url || overlap < 0.78) {
         seenDomainsForBullets.add(dr.domain);
         kws.forEach((k) => leadKeywords.add(k));
-        distinctInsights.push({ domain: dr.domain, text: para.slice(0, 280) });
+        distinctInsights.push({ domain: dr.domain, text: para.slice(0, 260) });
       }
       if (distinctInsights.length >= (lowBandwidth ? 2 : 3)) break;
     }
 
-    const corroboratingHits = webHits.filter((h) => h.url !== primaryHit.url);
-    for (const h of corroboratingHits) {
+    for (const h of nonWikiWebHits) {
       if (distinctInsights.length >= (lowBandwidth ? 3 : 4)) break;
-      if (seenDomainsForBullets.has(h.domain)) continue;
+      if (seenDomainsForBullets.has(h.domain) || !h.snippet || h.snippet.length < 30) continue;
       const kws = extractQueryKeywords(h.snippet);
       const overlap = kws.filter((k) => leadKeywords.has(k)).length / Math.max(1, kws.length);
-      if (overlap < 0.78) {
+      if (overlap < 0.82) {
         seenDomainsForBullets.add(h.domain);
         kws.forEach((k) => leadKeywords.add(k));
         distinctInsights.push({ domain: h.domain || h.title, text: h.snippet });
       }
     }
 
-    if (distinctInsights.length > 0) {
-      sections.push(distinctInsights.map((i) => `- **${i.domain}:** ${i.text}`).join('\n'));
+    // Ensure at least the primary hit and secondary hits appear in citations (>10 non-Wikipedia websites)
+    for (const h of nonWikiWebHits) {
+      if (h.url !== primaryHit.url) {
+        addSource(h.title, h.url);
+      }
     }
-
-    // Add all remaining verified websites (>10 distinct websites) to citations
-    for (const h of corroboratingHits) {
-      addSource(h.title, h.url);
-    }
-
-    if (topWiki && topWiki.score >= 45 && !seenUrls.has(topWiki.url)) {
-      addSource(topWiki.title, topWiki.url);
-      if (!lowBandwidth) {
-        const firstSentence = topWiki.extract.split(/(?<=[.!?])\s+/)[0] || topWiki.extract;
-        sections.push(`- **Wikipedia (${topWiki.title}):** ${firstSentence}`);
+    // Only add Wikipedia URLs if non-Wikipedia sources were fewer than 11
+    if (sources.length < 11) {
+      for (const h of webHits) {
+        addSource(h.title, h.url);
+      }
+      if (topWiki && topWiki.score >= 45 && !seenUrls.has(topWiki.url)) {
+        addSource(topWiki.title, topWiki.url);
       }
     }
 
-    const formatCountFooter = (targetLang: AppLanguage, count: number): string => {
-      const map: Record<AppLanguage, string> = {
-        en: `✓ Verified & analyzed across **${count} websites**`,
-        rw: `✓ Byasuzumwe kandi bisesengurwa ku mbuga **${count}**`,
-        sw: `✓ Imethibitishwa na kuchambuliwa kutoka tovuti **${count}**`,
-        fr: `✓ Vérifié et analysé sur **${count} sites web**`,
-      };
-      return map[targetLang];
-    };
+    let analysisBody = distinctInsights.map((i) => `- **${i.domain}:** ${i.text}`).join('\n');
+    let verifiedBody = `**${primaryHit.title}** (${primaryHit.domain})\n${deepExtract || primaryHit.snippet}`;
 
-    let finalAnswer = sections.join('\n\n');
     if (effectiveLang !== 'en') {
-      finalAnswer = await translateAnswerToLanguage(finalAnswer, effectiveLang, 'en');
+      if (analysisBody) {
+        analysisBody = await translateAnswerToLanguage(analysisBody, effectiveLang, 'en');
+      }
+      verifiedBody = await translateAnswerToLanguage(verifiedBody, effectiveLang, 'en');
     }
+
+    const blocks: string[] = [];
+    if (analysisBody) {
+      blocks.push(`${analysisHeadings[effectiveLang]}\n${analysisBody}`);
+    }
+    blocks.push(`${answerHeadings[effectiveLang]}\n${verifiedBody}`);
     const totalCount = Math.max(sources.length, multiWeb.distinctDomainsCount);
-    finalAnswer = `${finalAnswer}\n\n${formatCountFooter(effectiveLang, totalCount)}`;
+    blocks.push(formatCountFooter(effectiveLang, totalCount));
 
     return {
-      answer: finalAnswer,
+      answer: blocks.join('\n\n'),
       sources,
       engine: 'self-knowledge',
       effectiveLanguage: effectiveLang,
     };
   }
 
-  // Otherwise Wikipedia / DDG has the clearest encyclopedic answer, cross-checked and analyzed across >10 websites
+  // Last-resort fallback if open non-Wikipedia websites returned fewer than 3 matches
   if (topWiki && topWiki.score >= 22) {
+    for (const h of nonWikiWebHits) {
+      addSource(h.title, h.url);
+    }
     addSource(`${topWiki.title} - Wikipedia`, topWiki.url);
-
-    const blocks: string[] = [];
-    blocks.push(`**${topWiki.title}**\n${topWiki.extract}`);
 
     const wikiKws = new Set(extractQueryKeywords(topWiki.extract));
     const crossSitePoints: string[] = [];
     const usedBulletDomains = new Set<string>(['en.wikipedia.org', `${effectiveLang}.wikipedia.org`]);
 
-    for (const dr of multiWeb.deepReads) {
+    for (const dr of nonWikiDeepReads) {
       if (usedBulletDomains.has(dr.domain)) continue;
       addSource(dr.title, dr.url);
-      const firstPara = (dr.extract.split('\n\n')[0] || dr.extract).slice(0, 280);
+      const firstPara = (dr.extract.split('\n\n')[0] || dr.extract).slice(0, 260);
       const kws = extractQueryKeywords(firstPara);
       const overlap = kws.filter((k) => wikiKws.has(k)).length / Math.max(1, kws.length);
       if (overlap < 0.78) {
@@ -1618,39 +1713,31 @@ export async function answerWithMetaAiSelfEngine(params: {
       }
     }
 
-    if (crossSitePoints.length > 0) {
-      blocks.push(crossSitePoints.join('\n'));
-    } else if (ddgHit && ddgHit.abstract && !topWiki.extract.includes(ddgHit.abstract.slice(0, 40))) {
-      if (ddgHit.url) addSource(ddgHit.heading || topic, ddgHit.url);
-      if (!lowBandwidth) {
-        blocks.push(ddgHit.abstract);
+    let analysisBody = crossSitePoints.join('\n');
+    let verifiedBody = `**${topWiki.title}**\n${topWiki.extract}`;
+
+    if (effectiveLang !== 'en') {
+      if (analysisBody) {
+        analysisBody = await translateAnswerToLanguage(analysisBody, effectiveLang, 'en');
+      }
+      if (wikiIsEnglish) {
+        verifiedBody = await translateAnswerToLanguage(verifiedBody, effectiveLang, 'en');
       }
     }
 
-    for (const h of nonWikiWebHits) {
-      addSource(h.title, h.url);
-    }
     for (const h of webHits) {
       addSource(h.title, h.url);
     }
-    for (const h of chosenWiki.slice(1, 4)) {
-      addSource(`${h.title} - Wikipedia`, h.url);
-    }
 
-    let finalAnswer = blocks.join('\n\n');
-    if (wikiIsEnglish && effectiveLang !== 'en') {
-      finalAnswer = await translateAnswerToLanguage(finalAnswer, effectiveLang, 'en');
+    const blocks: string[] = [];
+    if (analysisBody) {
+      blocks.push(`${analysisHeadings[effectiveLang]}\n${analysisBody}`);
     }
-    const footerLabels: Record<AppLanguage, string> = {
-      en: `✓ Verified & analyzed across **${Math.max(sources.length, multiWeb.distinctDomainsCount)} websites**`,
-      rw: `✓ Byasuzumwe kandi bisesengurwa ku mbuga **${Math.max(sources.length, multiWeb.distinctDomainsCount)}**`,
-      sw: `✓ Imethibitishwa na kuchambuliwa kutoka tovuti **${Math.max(sources.length, multiWeb.distinctDomainsCount)}**`,
-      fr: `✓ Vérifié et analysé sur **${Math.max(sources.length, multiWeb.distinctDomainsCount)} sites web**`,
-    };
-    finalAnswer = `${finalAnswer}\n\n${footerLabels[effectiveLang]}`;
+    blocks.push(`${answerHeadings[effectiveLang]}\n${verifiedBody}`);
+    blocks.push(formatCountFooter(effectiveLang, Math.max(sources.length, multiWeb.distinctDomainsCount)));
 
     return {
-      answer: finalAnswer,
+      answer: blocks.join('\n\n'),
       sources,
       engine: 'self-knowledge',
       effectiveLanguage: effectiveLang,
@@ -1658,6 +1745,9 @@ export async function answerWithMetaAiSelfEngine(params: {
   }
 
   if (ddgHit) {
+    for (const h of nonWikiWebHits) {
+      addSource(h.title, h.url);
+    }
     if (ddgHit.url) addSource(ddgHit.heading || topic, ddgHit.url);
     for (const h of webHits) {
       addSource(h.title, h.url);

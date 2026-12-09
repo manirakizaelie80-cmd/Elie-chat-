@@ -97,13 +97,13 @@ function buildMetaAiRequest(
 ) {
   const targetLanguageName = LANGUAGE_NAMES[langCode] || LANGUAGE_NAMES.en;
   const systemParts = [
-    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that checks Google Search and more than 10 trusted websites (including gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, wikipedia.org, and global authorities) before answering so every response is 100% accurate.',
+    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that verifies information across Google Search and more than 10 trusted websites (prioritizing gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw, reuters.com, un.org, britannica.com, official .gov/.edu portals, and open news/web authorities) before answering so every response is 100% accurate.',
+    'PRIMARY SOURCE RULE: Do NOT mostly depend on Wikipedia. Base your verification and citations primarily on official, government, institutional, academic, and news websites (gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw, etc.). Only reference Wikipedia as a last resort if open websites lack coverage.',
     `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. You understand Kinyarwanda, Swahili, French, and English fluently. Only use another language briefly if the user explicitly asks to translate something.`,
-    'VERIFICATION & ANALYSIS RULE: Cross-verify and analyze facts across Google Search and all provided website snippets/page extracts before finalizing your answer. Compare figures, dates, names, and claims across multiple independent domains. Never guess or invent citations, statistics, prices, URLs, or quotes.',
+    'ANALYSIS-BEFORE-ANSWER RULE: Structure every factual response into two clear parts in order: (1) first, a concise "**Cross-Website Analysis:**" (localized into the user language) comparing what multiple independent websites confirm; (2) second, "**Verified Answer:**" (localized into the user language) giving the accurate, synthesized final answer. Never guess or invent statistics, dates, URLs, or quotes.',
     lowBandwidth
-      ? 'LOW-DATA MODE: Be concise, direct, and lightweight (2 short paragraphs or 3-5 brief bullet points) so the answer loads quickly on slow mobile internet.'
-      : 'Keep answers direct, well-structured with short paragraphs or bullet points, factual, and easy to read on both desktop and mobile screens.',
-    'Synthesize verified facts cleanly from websites without fabricating details.',
+      ? 'LOW-DATA MODE: Keep both the analysis (2-3 brief domain bullets) and verified answer (1-2 concise paragraphs) lightweight so the response loads quickly on slow mobile internet.'
+      : 'Keep both the Cross-Website Analysis and Verified Answer crisp, factual, and easy to read on desktop and mobile screens.',
   ];
   const systemInstruction = systemParts.join(' ');
 
@@ -122,15 +122,19 @@ function buildMetaAiRequest(
     contextLines.push(`[Kinyarwanda/Question context in English for Google & web search: ${englishMeaning}]`);
   }
   if (webContext && webContext.hits.length > 0) {
-    const bulletDigest = webContext.hits
-      .slice(0, 14)
+    const nonWikiHits = webContext.hits.filter((h) => !h.domain.includes('wikipedia.org'));
+    const chosenHits = (nonWikiHits.length >= 6 ? nonWikiHits : webContext.hits).slice(0, 15);
+    const nonWikiDeep = webContext.deepReads.filter((d) => !d.domain.includes('wikipedia.org'));
+    const chosenDeep = nonWikiDeep.length > 0 ? nonWikiDeep : webContext.deepReads;
+
+    const bulletDigest = chosenHits
       .map((h, i) => `${i + 1}. [${h.domain}] ${h.title}: ${h.snippet} (${h.url})`)
       .join('\n');
-    const deepDigest = webContext.deepReads
+    const deepDigest = chosenDeep
       .map((d) => `[Full page extract from ${d.domain} - ${d.url}]:\n${d.extract.slice(0, 480)}`)
       .join('\n\n');
     contextLines.push(
-      `[Verified multi-website evidence across ${webContext.hits.length} websites — cross-check & analyze carefully before answering]:\n${bulletDigest}${deepDigest ? `\n\n${deepDigest}` : ''}`
+      `[Verified multi-website evidence across ${chosenHits.length} websites — analyze first across domains, then give Verified Answer]:\n${bulletDigest}${deepDigest ? `\n\n${deepDigest}` : ''}`
     );
   }
 
@@ -151,30 +155,51 @@ function extractGroundingSources(
   seenUris: Set<string> = new Set(existingSources.map((s) => s.uri)),
   extraWebHits: Array<{ title: string; url: string }> = []
 ): Array<{ title: string; uri: string }> {
+  const wikiBackup: Array<{ title: string; uri: string }> = [];
+  const isWiki = (uri: string) => /(?:^|\.)wikipedia\.org/i.test(uri);
+
   if (Array.isArray(rawChunks)) {
     for (const chunk of rawChunks) {
       const uri = chunk?.web?.uri;
       const title = chunk?.web?.title;
-      if (uri && !seenUris.has(uri)) {
-        seenUris.add(uri);
-        existingSources.push({
-          title: title || uri,
-          uri,
-        });
-        if (existingSources.length >= MAX_VERIFICATION_WEBSITES) break;
+      if (!uri || seenUris.has(uri)) continue;
+      if (isWiki(uri)) {
+        wikiBackup.push({ title: title || uri, uri });
+        continue;
+      }
+      seenUris.add(uri);
+      existingSources.push({
+        title: title || uri,
+        uri,
+      });
+      if (existingSources.length >= MAX_VERIFICATION_WEBSITES) break;
+    }
+  }
+
+  for (const h of extraWebHits) {
+    if (existingSources.length >= MAX_VERIFICATION_WEBSITES) break;
+    if (!h.url || seenUris.has(h.url)) continue;
+    if (isWiki(h.url)) {
+      wikiBackup.push({ title: h.title || h.url, uri: h.url });
+      continue;
+    }
+    seenUris.add(h.url);
+    existingSources.push({
+      title: h.title || h.url,
+      uri: h.url,
+    });
+  }
+
+  if (existingSources.length < 11) {
+    for (const w of wikiBackup) {
+      if (existingSources.length >= MAX_VERIFICATION_WEBSITES) break;
+      if (!seenUris.has(w.uri)) {
+        seenUris.add(w.uri);
+        existingSources.push(w);
       }
     }
   }
-  for (const h of extraWebHits) {
-    if (existingSources.length >= MAX_VERIFICATION_WEBSITES) break;
-    if (h.url && !seenUris.has(h.url)) {
-      seenUris.add(h.url);
-      existingSources.push({
-        title: h.title || h.url,
-        uri: h.url,
-      });
-    }
-  }
+
   return existingSources;
 }
 
@@ -533,10 +558,10 @@ export async function handleMetaAiStream(req: any, res: any) {
 
   try {
     const understandingMsg: Record<AppLanguage, string> = {
-      en: 'Searching Google & 10+ websites (gov.rw, BBC, IGIHE, World Bank, UR, Wikipedia)...',
-      rw: 'Ndashakisha kuri Google n’imbuga zirenga 10 (gov.rw, BBC, IGIHE, World Bank, UR, Wikipedia)...',
-      sw: 'Ninatafuta kwenye Google na tovuti zaidi ya 10 (gov.rw, BBC, IGIHE, World Bank, UR, Wikipedia)...',
-      fr: 'Recherche sur Google et plus de 10 sites (gov.rw, BBC, IGIHE, World Bank, UR, Wikipedia)...',
+      en: 'Searching Google & 10+ trusted websites (gov.rw, IGIHE, World Bank, BBC, UR)...',
+      rw: 'Ndashakisha kuri Google n’imbuga zirenga 10 (gov.rw, IGIHE, World Bank, BBC, UR)...',
+      sw: 'Ninatafuta kwenye Google na tovuti zaidi ya 10 (gov.rw, IGIHE, World Bank, BBC, UR)...',
+      fr: 'Recherche sur Google et plus de 10 sites (gov.rw, IGIHE, World Bank, BBC, UR)...',
     };
     sendSse({ type: 'status', stage: 'searching_web', message: understandingMsg[requestedLang] });
 

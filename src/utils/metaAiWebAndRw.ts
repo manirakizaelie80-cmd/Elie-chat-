@@ -93,9 +93,11 @@ function decodeXmlEntities(text: string): string {
 function cleanSnippetArtifacts(raw: string): string {
   return raw
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[\s*\]/g, '')
     .replace(/\*{4,}/g, ' ')
     .replace(/\*{2}/g, '')
+    .replace(/^\s*[*•|]+\s*/g, '')
     .replace(/[….]?\s*Read more\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -205,9 +207,14 @@ export async function detectAndTranslateQuery(
   const slHint = rwHeuristic ? 'rw' : 'auto';
   const gtx = await translateViaGoogleGtx(trimmed, slHint, 'en');
 
+  const englishSignal =
+    /\b(the|what|who|where|when|why|how|latest|news|economy|growth|programs|campuses|capital|population|currency|about|best|top|history|guide|overview|university|today|report|update)\b/i.test(
+      trimmed
+    );
+
   if (gtx) {
     const det = gtx.detectedSource.slice(0, 2);
-    const isRw = rwHeuristic || det === 'rw';
+    const isRw = rwHeuristic || (det === 'rw' && !englishSignal);
     const detectedLang: AppLanguage | 'other' =
       isRw ? 'rw' : det === 'sw' ? 'sw' : det === 'fr' ? 'fr' : det === 'en' ? 'en' : 'other';
 
@@ -254,6 +261,17 @@ export async function translateAnswerToLanguage(
 ): Promise<string> {
   if (!answerText.trim() || targetLang === sourceLang) return answerText;
 
+  const translatePlain = async (raw: string): Promise<string> => {
+    const clean = raw.trim();
+    if (!clean) return '';
+    const gtx = await translateViaGoogleGtx(clean, sourceLang, targetLang);
+    if (gtx?.translated) {
+      return gtx.translated.replace(/\*\*\s+/g, '**').replace(/\s+\*\*/g, '**');
+    }
+    const mm = await translateViaMyMemory(clean.replace(/\*\*/g, ''), sourceLang, targetLang);
+    return mm || clean;
+  };
+
   const lines = answerText.split('\n');
   const translatedLines = await Promise.all(
     lines.map(async (line) => {
@@ -261,13 +279,22 @@ export async function translateAnswerToLanguage(
       if (!trimmed) return '';
       if (/^https?:\/\//i.test(trimmed)) return line;
 
-      const gtx = await translateViaGoogleGtx(trimmed, sourceLang, targetLang);
-      if (gtx?.translated) {
-        return gtx.translated.replace(/\*\*\s+/g, '**').replace(/\s+\*\*/g, '**');
+      // Preserve markdown bullet + domain prefix cleanly without Google Translate mangling "- **domain:**"
+      const bulletMatch = trimmed.match(/^-\s+\*\*([^*]+?)\*\*:?\s*(.+)$/);
+      if (bulletMatch) {
+        const domainLabel = bulletMatch[1].replace(/:$/, '').trim();
+        const translatedBody = await translatePlain(bulletMatch[2]);
+        return `- **${domainLabel}:** ${translatedBody}`;
       }
 
-      const mm = await translateViaMyMemory(trimmed.replace(/\*\*/g, ''), sourceLang, targetLang);
-      return mm || line;
+      // Preserve bold title + optional (domain) tag
+      const titleMatch = trimmed.match(/^\*\*([^*]+)\*\*(?:\s+(\([^)]+\)))?$/);
+      if (titleMatch) {
+        const translatedTitle = await translatePlain(titleMatch[1]);
+        return titleMatch[2] ? `**${translatedTitle}** ${titleMatch[2]}` : `**${translatedTitle}**`;
+      }
+
+      return await translatePlain(trimmed);
     })
   );
 
@@ -330,7 +357,6 @@ export function isTrustedAuthorityDomain(host: string): boolean {
     host === 'bbc.com' ||
     host === 'bbc.co.uk' ||
     host.endsWith('.bbc.com') ||
-    host.endsWith('wikipedia.org') ||
     host.endsWith('britannica.com') ||
     host.endsWith('.gov') ||
     host.endsWith('.edu') ||
@@ -378,8 +404,10 @@ function scoreWebResult(query: string, title: string, url: string, snippet: stri
   }
 
   const host = getHostname(url);
-  if (isTrustedAuthorityDomain(host)) {
-    score += 24;
+  if (host.includes('wikipedia.org')) {
+    score -= 35;
+  } else if (isTrustedAuthorityDomain(host)) {
+    score += 30;
   }
 
   if (snippet.length >= 90) score += 12;
@@ -405,7 +433,7 @@ function parseBingMarkdown(txt: string, cleanQuery: string, limit: number, engin
       }
     }
 
-    if (/bing\.com\/(?:ck|aclick|search)/i.test(targetUrl)) continue;
+    if (/bing\.com\/(?:ck|aclick|search|th)|^https?:\/\/th\.bing\.com/i.test(targetUrl)) continue;
     if (/^read more$/i.test(title)) continue;
 
     const snippet = cleanSnippetArtifacts(m[3]).slice(0, 420);
@@ -484,15 +512,15 @@ export async function searchDuckDuckGoWebViaJina(query: string, limit = 18): Pro
 }
 
 /**
- * Targeted parallel query specifically checking high-authority global & Rwandan domains
- * (gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, wikipedia.org) to enrich verification.
+ * Targeted parallel query checking primary global & Rwandan non-Wikipedia authorities
+ * (gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, reuters.com, un.org, britannica.com).
  */
 export async function searchTrustedAuthorityWebsites(query: string): Promise<WebSearchHit[]> {
   const cleanKeywords = extractQueryKeywords(query);
   if (cleanKeywords.length === 0) return [];
 
   const siteFilter =
-    '(site:gov.rw OR site:bbc.com OR site:igihe.com OR site:worldbank.org OR site:ur.ac.rw OR site:wikipedia.org)';
+    '(site:gov.rw OR site:bbc.com OR site:igihe.com OR site:worldbank.org OR site:ur.ac.rw OR site:reuters.com OR site:un.org OR site:britannica.com)';
   const scopedQuery = `${siteFilter} ${query}`;
 
   const [ddgTxt, bingTxt] = await Promise.all([
@@ -609,7 +637,8 @@ export async function readWebsiteExtract(
     const markerIdx = raw.indexOf('Markdown Content:');
     body = (markerIdx >= 0 ? raw.slice(markerIdx + 17) : raw)
       .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      .replace(/\[\s*\]\([^)]*?"([^"]+)"\s*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
       .replace(/^#{1,6}\s+/gm, '')
       .replace(/\*{2,}/g, ' ');
   } else {
@@ -633,13 +662,14 @@ export async function readWebsiteExtract(
 
   const paragraphs = body
     .split(/\n+/)
-    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .map((p) => p.replace(/\s+/g, ' ').replace(/^\s*[*•|]+\s*/, '').trim())
     .filter(
       (p) =>
-        p.length >= 55 &&
-        !/^(cookie|privacy|subscribe|sign in|log in|menu|skip to|copyright|all rights reserved|access denied|enable javascript|advertisement)/i.test(
+        p.length >= 60 &&
+        !/^(cookie|privacy|subscribe|sign in|log in|menu|skip to|copyright|all rights reserved|access denied|enable javascript|advertisement|stock market)/i.test(
           p
-        )
+        ) &&
+        !/^(?:[A-Z][a-z]+){3,}/.test(p)
     );
 
   if (paragraphs.length === 0) return null;
@@ -678,12 +708,11 @@ export async function verifyAcrossMultipleWebsites(
 ): Promise<MultiWebsiteVerificationResult> {
   const { lowBandwidth = false, includeNews = true, deepReadPages = true } = options || {};
 
-  const [bingRes, ddgRes, authRes, newsRes, wikiRes] = await Promise.allSettled([
-    searchBingWebViaJina(searchQuery, 18),
-    searchDuckDuckGoWebViaJina(searchQuery, 18),
+  const [bingRes, ddgRes, authRes, newsRes] = await Promise.allSettled([
+    searchBingWebViaJina(`${searchQuery} -site:wikipedia.org`, 20),
+    searchDuckDuckGoWebViaJina(`${searchQuery} -site:wikipedia.org`, 20),
     searchTrustedAuthorityWebsites(searchQuery),
     includeNews ? searchGoogleNewsRss(searchQuery, 10) : Promise.resolve([]),
-    searchWikipediaWebHits(searchQuery, 'en', 6),
   ]);
 
   const rawPool: WebSearchHit[] = [
@@ -691,7 +720,6 @@ export async function verifyAcrossMultipleWebsites(
     ...(ddgRes.status === 'fulfilled' ? ddgRes.value : []),
     ...(authRes.status === 'fulfilled' ? authRes.value : []),
     ...(newsRes.status === 'fulfilled' ? newsRes.value : []),
-    ...(wikiRes.status === 'fulfilled' ? wikiRes.value : []),
   ];
 
   // Merge duplicate canonical URLs and award consensus bonus when corroborated by multiple search providers
@@ -733,7 +761,9 @@ export async function verifyAcrossMultipleWebsites(
     })
     .sort((a, b) => b.score - a.score);
 
-  // Select 11–15 distinct root websites first (limiting news.google.com redirect links so real publishers lead)
+  const nonWikiRanked = allRanked.filter((h) => !h.domain.includes('wikipedia.org'));
+
+  // Select 11–15 distinct non-Wikipedia root websites first
   const selected: WebSearchHit[] = [];
   const usedRootDomains = new Set<string>();
   const usedHosts = new Set<string>();
@@ -741,7 +771,7 @@ export async function verifyAcrossMultipleWebsites(
   const isNewsQuery = /\b(news|latest|today|recent|update|breaking|amakuru|habari|actualit)\b/i.test(searchQuery);
   let googleNewsCount = 0;
 
-  for (const hit of allRanked) {
+  for (const hit of nonWikiRanked) {
     if (selected.length >= MAX_VERIFICATION_WEBSITES) break;
     const isGoogleNewsUrl = hit.url.includes('news.google.com');
     if (isGoogleNewsUrl && googleNewsCount >= (isNewsQuery ? 2 : 1)) continue;
@@ -756,9 +786,9 @@ export async function verifyAcrossMultipleWebsites(
     }
   }
 
-  // Second pass: distinct subdomains if fewer than MAX_VERIFICATION_WEBSITES root domains matched
+  // Second pass: distinct non-Wikipedia subdomains if fewer than MAX_VERIFICATION_WEBSITES root domains matched
   if (selected.length < MAX_VERIFICATION_WEBSITES) {
-    for (const hit of allRanked) {
+    for (const hit of nonWikiRanked) {
       if (selected.length >= MAX_VERIFICATION_WEBSITES) break;
       const isGoogleNewsUrl = hit.url.includes('news.google.com');
       if (isGoogleNewsUrl && googleNewsCount >= (isNewsQuery ? 3 : 1)) continue;
@@ -772,9 +802,9 @@ export async function verifyAcrossMultipleWebsites(
     }
   }
 
-  // Third pass: unique URLs if still < MAX_VERIFICATION_WEBSITES
+  // Third pass: unique non-Wikipedia URLs if still < MAX_VERIFICATION_WEBSITES
   if (selected.length < MAX_VERIFICATION_WEBSITES) {
-    for (const hit of allRanked) {
+    for (const hit of nonWikiRanked) {
       if (selected.length >= MAX_VERIFICATION_WEBSITES) break;
       const isGoogleNewsUrl = hit.url.includes('news.google.com');
       if (isGoogleNewsUrl && googleNewsCount >= (isNewsQuery ? 3 : 1)) continue;
@@ -786,7 +816,20 @@ export async function verifyAcrossMultipleWebsites(
     }
   }
 
-  // Deeply read up to 3 top distinct non-Google-News websites in parallel inside a crisp 2.6s budget
+  // Fallback ONLY if non-Wikipedia websites returned fewer than MIN_VERIFICATION_WEBSITES (11)
+  if (selected.length < MIN_VERIFICATION_WEBSITES) {
+    const wikiBackup = await searchWikipediaWebHits(searchQuery, 'en', 3);
+    for (const w of wikiBackup) {
+      if (selected.length >= MIN_VERIFICATION_WEBSITES) break;
+      if (!usedUrls.has(w.url)) {
+        usedRootDomains.add(getRootDomain(w.domain) || w.domain);
+        usedUrls.add(w.url);
+        selected.push(w);
+      }
+    }
+  }
+
+  // Deeply read up to 3 top distinct non-Wikipedia, non-Google-News websites in parallel
   const deepReads: DeepWebsiteRead[] = [];
   if (deepReadPages && !lowBandwidth && selected.length > 0) {
     const deepTargets = selected

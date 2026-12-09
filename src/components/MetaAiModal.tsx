@@ -425,13 +425,13 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                       )}
                     </div>
 
-                    {/* Grounding Sources */}
+                    {/* Grounding Sources (single line) */}
                     {!isUser && entry.sources && entry.sources.length > 0 && (
-                      <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          {strings.metaAiSources} ({entry.sources.length})
-                        </p>
-                        <div className="flex flex-wrap gap-1.5">
+                      <div className="pt-2 border-t border-slate-800/80 flex items-center gap-2 min-w-0">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 shrink-0 whitespace-nowrap">
+                          {strings.metaAiSources} ({entry.sources.length}):
+                        </span>
+                        <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto min-w-0 pb-0.5 [scrollbar-width:thin]">
                           {entry.sources.map((src, sIdx) => {
                             let host = '';
                             try {
@@ -445,12 +445,10 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                                 href={src.uri}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[10px] text-cyan-300 max-w-[220px] transition-colors"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-[10px] text-cyan-300 shrink-0 whitespace-nowrap transition-colors"
                                 title={`${src.title}${host ? ` (${host})` : ''}`}
                               >
-                                <span className="truncate">
-                                  {host ? `${host} · ${src.title}` : src.title}
-                                </span>
+                                <span>{host || src.title}</span>
                                 <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                               </a>
                             );

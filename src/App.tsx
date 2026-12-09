@@ -296,6 +296,13 @@ export default function App() {
   const [isLoadingEarlierMessages, setIsLoadingEarlierMessages] = useState<boolean>(false);
   const [quotaStatus, setQuotaStatus] = useState<QuotaStatus>({ isQuotaExhausted: false, message: '' });
   const [quotaSyncVersion, setQuotaSyncVersion] = useState<number>(0);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState<boolean>(false);
+
+  useEffect(() => {
+    const onGmpQuota = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onGmpQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onGmpQuota);
+  }, []);
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
     getNotificationPermission()
   );
@@ -2131,6 +2138,33 @@ export default function App() {
         onOpenMetaAi={() => setIsMetaAiOpen((prev) => !prev)}
         isMetaAiOpen={isMetaAiOpen}
       />
+
+      {/* Google Maps Platform Quota Exceeded Top-Level Sticky Banner */}
+      {gmpQuotaExceeded && (
+        <div
+          role="alert"
+          className="sticky top-0 z-50 bg-amber-950/95 border-b border-amber-500/50 px-4 py-2 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <span>
+            Google Maps API key quota reached — interactive maps temporarily paused.{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-300 hover:text-white"
+            >
+              See AI Studio documentation
+            </a>
+          </span>
+          <button
+            type="button"
+            onClick={() => setGmpQuotaExceeded(false)}
+            className="text-amber-300 hover:text-white px-2 py-0.5 rounded bg-amber-900/60 hover:bg-amber-800 text-[11px] font-medium"
+          >
+            {strings.dismiss}
+          </button>
+        </div>
+      )}
 
       {/* Offline / Mobile Data Off Banner */}
       {!isConnected && (

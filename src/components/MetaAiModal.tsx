@@ -29,8 +29,9 @@ import {
   getLowDataModePreference,
   setLowDataModePreference,
 } from '../utils/networkSaver';
+import { MetaAiImageStrip, MetaAiMapCard } from './MetaAiMapCard';
 
-export type { MetaAiEntry, MetaAiSource } from '../utils/metaAiClient';
+export type { MetaAiEntry, MetaAiSource, MetaAiImage, MetaAiMapLocation } from '../utils/metaAiClient';
 
 interface MetaAiModalProps {
   isOpen: boolean;
@@ -201,14 +202,21 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
           )
         );
       },
-      onDone: (finalAnswer, sources) => {
+      onDone: (finalAnswer, sources, media) => {
         isStreamingLocallyRef.current = false;
         setIsLoading(false);
         setStatusText('');
         setEntries((prev) => {
           const updated = prev.map((item) =>
             item.id === assistantId
-              ? { ...item, text: finalAnswer, sources, isStreaming: false }
+              ? {
+                  ...item,
+                  text: finalAnswer,
+                  sources,
+                  images: media?.images,
+                  mapData: media?.mapData,
+                  isStreaming: false,
+                }
               : item
           );
           saveMetaAiHistory(updated, userId);
@@ -424,6 +432,14 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                         </div>
                       )}
                     </div>
+
+                    {!isUser && entry.mapData && (
+                      <MetaAiMapCard mapData={entry.mapData} />
+                    )}
+
+                    {!isUser && entry.images && entry.images.length > 0 && (
+                      <MetaAiImageStrip images={entry.images} />
+                    )}
 
                     {/* Grounding Sources (single line) */}
                     {!isUser && entry.sources && entry.sources.length > 0 && (

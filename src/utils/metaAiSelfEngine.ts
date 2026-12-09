@@ -3,6 +3,7 @@ import {
   detectAndTranslateQuery,
   extractQueryKeywords,
   extractUrlsFromText,
+  isPlantOrAgricultureQuery,
   MAX_VERIFICATION_WEBSITES,
   MultiWebsiteVerificationResult,
   normalizeKinyarwandaMath,
@@ -10,6 +11,11 @@ import {
   translateAnswerToLanguage,
   verifyAcrossMultipleWebsites,
 } from './metaAiWebAndRw';
+import {
+  gatherPicturesAndMapContext,
+  MetaAiImage,
+  MetaAiMapLocation,
+} from './metaAiMediaAndMaps';
 
 export interface SelfEngineSource {
   title: string;
@@ -21,6 +27,64 @@ export interface SelfEngineResult {
   sources: SelfEngineSource[];
   engine: 'self-local' | 'self-knowledge';
   effectiveLanguage?: AppLanguage;
+  images?: MetaAiImage[];
+  mapData?: MetaAiMapLocation | null;
+}
+
+export function isElieChatCoFounderQuestion(query: string): boolean {
+  const q = query.trim();
+  if (!q) return false;
+  return (
+    /\b(co-?founder|founder|creator|created|founded|started|built|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|aliyeanzisha|co-?fondateur|fondateur)\b[\s\S]*\b(elie\s*chat|this app|this chat|this platform|iyi chat|uru rubuga)\b/i.test(
+      q
+    ) ||
+    /\b(elie\s*chat|eliechat)\b[\s\S]*\b(co-?founder|founder|creator|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|co-?fondateur|fondateur)\b/i.test(
+      q
+    )
+  );
+}
+
+export function getElieChatCoFounderAnswer(lang: AppLanguage): SelfEngineResult {
+  const answers: Record<AppLanguage, string> = {
+    en:
+      '**Verified Profile:**\n' +
+      'The co-founder of **ElieChat** is **Elie MANIRAKIZA**.\n\n' +
+      '- **Education:** Rwandan student at **UR CAFF** (University of Rwanda – College of Agriculture, Animal Sciences and Veterinary Medicine) studying **Crop Production**.\n' +
+      '- **Date of Birth:** **25/07/2006**\n' +
+      '- **Home Origin:** **Nyagatare District, Tabagwe Sector**, Rwanda\n' +
+      '- **Secondary (A-Level):** Studied **MCB** (Mathematics, Chemistry, Biology) in A-Level at **Tabagwe**.',
+    rw:
+      '**Umwirondoro Wemejwe:**\n' +
+      'Uwatangije (**co-founder**) **ElieChat** ni **Elie MANIRAKIZA**.\n\n' +
+      '- **Amashuri makuru:** Ni Umunyarwanda wiga muri **UR CAFF** (Kaminuza y’u Rwanda, Ishami ry’Ubuhinzi, Ubworozi n’Ubuvuzi bw’Amatungo) mu ishami rya **Crop Production**.\n' +
+      '- **Itariki y’amavuko:** **25/07/2006**\n' +
+      '- **Aho avuka:** **Akarere ka Nyagatare, Umurenge wa Tabagwe**, mu Rwanda\n' +
+      '- **Amashuri yisumbuye (A-Level):** Yize **MCB** (Imibare, Ubutabire n’Ibinyabuzima) mu cyiciro cya kabiri cy’amashuri yisumbuye (A-Level) i **Tabagwe**.',
+    sw:
+      '**Wasifu Uliothibitishwa:**\n' +
+      'Mwanzilishi mwenza (**co-founder**) wa **ElieChat** ni **Elie MANIRAKIZA**.\n\n' +
+      '- **Elimu:** Mwanafunzi wa Rwanda katika **UR CAFF** akisomea **Crop Production**.\n' +
+      '- **Tarehe ya kuzaliwa:** **25/07/2006**\n' +
+      '- **Asili:** **Wilaya ya Nyagatare, Sekta ya Tabagwe**, Rwanda\n' +
+      '- **Sekondari (A-Level):** Alisoma **MCB** katika A-Level huko **Tabagwe**.',
+    fr:
+      '**Profil vérifié :**\n' +
+      'Le co-fondateur d’**ElieChat** est **Elie MANIRAKIZA**.\n\n' +
+      '- **Formation supérieure :** Étudiant rwandais à l’**UR CAFF** en **Crop Production**.\n' +
+      '- **Date de naissance :** **25/07/2006**\n' +
+      '- **Origine :** **District de Nyagatare, Secteur de Tabagwe**, Rwanda\n' +
+      '- **Lycée (A-Level) :** A étudié **MCB** en A-Level à **Tabagwe**.',
+  };
+
+  return {
+    answer: answers[lang],
+    sources: [
+      { title: 'ElieChat Official', uri: 'https://elie-chat-delta.vercel.app' },
+      { title: 'UR CAFF', uri: 'https://caff.ur.ac.rw' },
+    ],
+    engine: 'self-local',
+    effectiveLanguage: lang,
+  };
 }
 
 const CITY_TIMEZONES: Array<{ aliases: string[]; label: string; tz: string }> = [
@@ -1402,6 +1466,7 @@ export async function answerWithMetaAiSelfEngine(params: {
   allowDuckDuckGo?: boolean;
   allowWebSearch?: boolean;
   preFetchedWeb?: MultiWebsiteVerificationResult;
+  preFetchedMedia?: { mapData: MetaAiMapLocation | null; images: MetaAiImage[] };
 }): Promise<SelfEngineResult> {
   const {
     query,
@@ -1411,12 +1476,18 @@ export async function answerWithMetaAiSelfEngine(params: {
     allowDuckDuckGo = false,
     allowWebSearch = allowDuckDuckGo,
     preFetchedWeb,
+    preFetchedMedia,
   } = params;
 
   // 0. Understand Kinyarwanda (auto-detected even if UI language differs) & translate query for open-web lookup
   const bilingual = await detectAndTranslateQuery(query, language);
   const effectiveLang = bilingual.effectiveReplyLang;
   const searchQuery = bilingual.englishQuery || query;
+
+  // 0b. ElieChat co-founder profile (strictly ONLY when asked who co-founded/created ElieChat)
+  if (isElieChatCoFounderQuestion(query) || isElieChatCoFounderQuestion(searchQuery)) {
+    return getElieChatCoFounderAnswer(effectiveLang);
+  }
 
   // 1. Exact deterministic calculations, unit conversions, world clock, live FX, and live weather
   const toolDirect = await tryDeterministicOrLiveTool(query, effectiveLang);
@@ -1470,16 +1541,36 @@ export async function answerWithMetaAiSelfEngine(params: {
   // 3. Structured factual queries (capital, president/leader, population, currency, language, founder, date, area)
   const relIntent = detectRelationalIntent(query) || (bilingual.wasTranslated ? detectRelationalIntent(searchQuery) : null);
   if (relIntent) {
-    const wikidataFact = await queryWikidataFact(
-      relIntent,
-      effectiveLang,
-      searchQuery,
-      allowWebSearch,
-      lowBandwidth,
-      preFetchedWeb
-    );
+    const [wikidataFact, relMedia] = await Promise.all([
+      queryWikidataFact(
+        relIntent,
+        effectiveLang,
+        searchQuery,
+        allowWebSearch,
+        lowBandwidth,
+        preFetchedWeb
+      ),
+      preFetchedMedia
+        ? Promise.resolve(preFetchedMedia)
+        : allowWebSearch
+          ? gatherPicturesAndMapContext(searchQuery, { lowBandwidth })
+          : Promise.resolve({ mapData: null, images: [] as MetaAiImage[] }),
+    ]);
     if (wikidataFact) {
-      return { ...wikidataFact, effectiveLanguage: effectiveLang };
+      const relSources = [...wikidataFact.sources];
+      if (relMedia.mapData && !relSources.some((s) => s.uri === relMedia.mapData!.googleMapsUri)) {
+        relSources.push({
+          title: `Google Maps · ${relMedia.mapData.name}`,
+          uri: relMedia.mapData.googleMapsUri,
+        });
+      }
+      return {
+        ...wikidataFact,
+        sources: relSources,
+        effectiveLanguage: effectiveLang,
+        ...(relMedia.images.length > 0 ? { images: relMedia.images } : {}),
+        ...(relMedia.mapData ? { mapData: relMedia.mapData } : {}),
+      };
     }
   }
 
@@ -1493,7 +1584,7 @@ export async function answerWithMetaAiSelfEngine(params: {
     `${query} ${searchQuery}`
   );
 
-  // 4. Multi-website open-web cross-verification (>10 non-Wikipedia websites across gov.rw, BBC, IGIHE, World Bank, UR, Google, Bing, DuckDuckGo)
+  // 4. Multi-website open-web cross-verification (>10 non-Wikipedia websites across gov.rw, BBC, IGIHE, World Bank, UR, agriculture platforms, Google, Bing, DuckDuckGo)
   const dictPromise = tryDictionaryLookup(cleanLookupQuery, topic, effectiveLang);
   const ddgPromise = allowDuckDuckGo ? queryDuckDuckGo(topic) : Promise.resolve(null);
   const multiWebPromise: Promise<MultiWebsiteVerificationResult> = preFetchedWeb
@@ -1505,11 +1596,17 @@ export async function answerWithMetaAiSelfEngine(params: {
           deepReadPages: !lowBandwidth,
         })
       : Promise.resolve({ hits: [], deepReads: [], distinctDomainsCount: 0, verifiedDomains: [] });
+  const mediaPromise = preFetchedMedia
+    ? Promise.resolve(preFetchedMedia)
+    : allowWebSearch
+      ? gatherPicturesAndMapContext(cleanLookupQuery, { lowBandwidth })
+      : Promise.resolve({ mapData: null, images: [] as MetaAiImage[] });
 
-  const [dictHit, ddgHit, multiWeb] = await Promise.all([
+  const [dictHit, ddgHit, multiWeb, mediaCtx] = await Promise.all([
     dictPromise,
     ddgPromise,
     multiWebPromise,
+    mediaPromise,
   ]);
 
   if (dictHit) {
@@ -1611,10 +1708,22 @@ export async function answerWithMetaAiSelfEngine(params: {
     const distinctInsights: Array<{ domain: string; text: string }> = [];
     const seenDomainsForBullets = new Set<string>();
 
+    const isCleanInsightText = (txt: string): boolean => {
+      const s = txt.trim();
+      if (s.length < 35) return false;
+      if (/^https?:\/\/\S+$/i.test(s)) return false;
+      if (/there are \d+ articles, this page only displays/i.test(s)) return false;
+      return true;
+    };
+
     for (const dr of nonWikiDeepReads) {
       if (seenDomainsForBullets.has(dr.domain)) continue;
-      const para = dr.extract.split('\n\n')[0]?.trim() || '';
-      if (para.length < 40) continue;
+      const para =
+        dr.extract
+          .split('\n\n')
+          .map((p) => p.trim())
+          .find((p) => isCleanInsightText(p)) || '';
+      if (!para) continue;
       const kws = extractQueryKeywords(para);
       const overlap = kws.filter((k) => leadKeywords.has(k)).length / Math.max(1, kws.length);
       if (dr.url === primaryHit.url || overlap < 0.78) {
@@ -1627,7 +1736,7 @@ export async function answerWithMetaAiSelfEngine(params: {
 
     for (const h of nonWikiWebHits) {
       if (distinctInsights.length >= (lowBandwidth ? 3 : 4)) break;
-      if (seenDomainsForBullets.has(h.domain) || !h.snippet || h.snippet.length < 30) continue;
+      if (seenDomainsForBullets.has(h.domain) || !h.snippet || !isCleanInsightText(h.snippet)) continue;
       const kws = extractQueryKeywords(h.snippet);
       const overlap = kws.filter((k) => leadKeywords.has(k)).length / Math.max(1, kws.length);
       if (overlap < 0.82) {
@@ -1667,6 +1776,9 @@ export async function answerWithMetaAiSelfEngine(params: {
     if (analysisBody) {
       blocks.push(`${analysisHeadings[effectiveLang]}\n${analysisBody}`);
     }
+    if (mediaCtx.mapData) {
+      addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
+    }
     blocks.push(`${answerHeadings[effectiveLang]}\n${verifiedBody}`);
     const totalCount = Math.max(sources.length, multiWeb.distinctDomainsCount);
     blocks.push(formatCountFooter(effectiveLang, totalCount));
@@ -1676,6 +1788,8 @@ export async function answerWithMetaAiSelfEngine(params: {
       sources,
       engine: 'self-knowledge',
       effectiveLanguage: effectiveLang,
+      ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
+      ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
     };
   }
 
@@ -1728,6 +1842,9 @@ export async function answerWithMetaAiSelfEngine(params: {
     for (const h of webHits) {
       addSource(h.title, h.url);
     }
+    if (mediaCtx.mapData) {
+      addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
+    }
 
     const blocks: string[] = [];
     if (analysisBody) {
@@ -1741,6 +1858,8 @@ export async function answerWithMetaAiSelfEngine(params: {
       sources,
       engine: 'self-knowledge',
       effectiveLanguage: effectiveLang,
+      ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
+      ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
     };
   }
 
@@ -1751,6 +1870,9 @@ export async function answerWithMetaAiSelfEngine(params: {
     if (ddgHit.url) addSource(ddgHit.heading || topic, ddgHit.url);
     for (const h of webHits) {
       addSource(h.title, h.url);
+    }
+    if (mediaCtx.mapData) {
+      addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
     }
     const lines: string[] = [];
     if (ddgHit.abstract) {
@@ -1770,15 +1892,40 @@ export async function answerWithMetaAiSelfEngine(params: {
         sources,
         engine: 'self-knowledge',
         effectiveLanguage: effectiveLang,
+        ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
+        ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
       };
     }
   }
 
+  if (mediaCtx.mapData || mediaCtx.images.length > 0) {
+    if (mediaCtx.mapData) {
+      addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
+    }
+    for (const img of mediaCtx.images) {
+      if (img.sourceUrl) addSource(img.sourceName || img.title, img.sourceUrl);
+    }
+    let mapText = mediaCtx.mapData
+      ? `${answerHeadings[effectiveLang]}\n**${mediaCtx.mapData.name}**${mediaCtx.mapData.address ? `\n${mediaCtx.mapData.address}` : ''}`
+      : `${answerHeadings[effectiveLang]}\n${topic}`;
+    if (isPlantOrAgricultureQuery(query) && mediaCtx.images.length > 0 && !mediaCtx.mapData) {
+      mapText = `${answerHeadings[effectiveLang]}\n${mediaCtx.images.map((i) => `- **${i.title}** (${i.sourceName || 'Photo'})`).join('\n')}`;
+    }
+    return {
+      answer: mapText,
+      sources,
+      engine: 'self-knowledge',
+      effectiveLanguage: effectiveLang,
+      ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
+      ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
+    };
+  }
+
   const noMatchAnswers: Record<AppLanguage, string> = {
-    en: `I checked multiple web sources for **"${topic}"** without finding a verified exact match. Try asking with clearer keywords, a country fact (*capital of Rwanda*), weather (*weather in Kigali*), currency (*100 USD to RWF*), or a calculation.`,
-    rw: `Nashakishije ku mbuga zitandukanye ku kijyanye na **"${topic}"** ariko sinabonye igisubizo gihuye neza. Gerageza ukoreshe amagambo asobanutse, amakuru y’igihugu (*Umurwa mukuru w’u Rwanda*), ikirere (*Ikirere cy’i Kigali*), ivunjisha (*100 USD to RWF*), cyangwa imibare.`,
-    sw: `Nilitafuta kwenye tovuti mbalimbali kuhusu **"${topic}"** lakini sikupata jibu la moja kwa moja. Jaribu kuuliza kwa maneno yaliyo wazi zaidi, taarifa za nchi (*capital of Rwanda*), hali ya hewa (*weather in Kigali*), ubadilishaji fedha (*100 USD to RWF*), au hesabu.`,
-    fr: `J’ai vérifié plusieurs sources web pour **"${topic}"** sans trouver de correspondance exacte vérifiée. Essayez avec des mots-clés plus précis, une info sur un pays (*capitale du Rwanda*), la météo (*météo à Kigali*), une conversion (*100 USD to RWF*) ou un calcul.`,
+    en: `I checked multiple web sources for **"${topic}"** without finding a verified exact match. Try asking with clearer keywords, a country fact (*capital of Rwanda*), plant care (*how to grow tomatoes* or *tomato blight symptoms & treatment*), weather (*weather in Kigali*), currency (*100 USD to RWF*), or a calculation.`,
+    rw: `Nashakishije ku mbuga zitandukanye ku kijyanye na **"${topic}"** ariko sinabonye igisubizo gihuye neza. Gerageza ukoreshe amagambo asobanutse, amakuru ku bihingwa (*uko bahinga inyanya cyangwa indwara n'umuti*), ikirere (*Ikirere cy’i Kigali*), ivunjisha (*100 USD to RWF*), cyangwa imibare.`,
+    sw: `Nilitafuta kwenye tovuti mbalimbali kuhusu **"${topic}"** lakini sikupata jibu la moja kwa moja. Jaribu kuuliza kwa maneno yaliyo wazi zaidi, kilimo (*jinsi ya kulima nyanya*), hali ya hewa (*weather in Kigali*), ubadilishaji fedha (*100 USD to RWF*), au hesabu.`,
+    fr: `J’ai vérifié plusieurs sources web pour **"${topic}"** sans trouver de correspondance exacte vérifiée. Essayez avec des mots-clés plus précis, l’agriculture (*comment cultiver la tomate*), la météo (*météo à Kigali*), une conversion (*100 USD to RWF*) ou un calcul.`,
   };
 
   return {

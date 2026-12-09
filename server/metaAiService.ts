@@ -2,6 +2,8 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { AppLanguage } from '../src/types';
 import {
   answerWithMetaAiSelfEngine,
+  getElieChatCoFounderAnswer,
+  isElieChatCoFounderQuestion,
   isVolatileLiveQuery,
   tryDeterministicOrLiveTool,
 } from '../src/utils/metaAiSelfEngine';
@@ -13,6 +15,11 @@ import {
   sleepWithAbort,
   verifyAcrossMultipleWebsites,
 } from '../src/utils/metaAiWebAndRw';
+import {
+  gatherPicturesAndMapContext,
+  MetaAiImage,
+  MetaAiMapLocation,
+} from '../src/utils/metaAiMediaAndMaps';
 
 export const LANGUAGE_NAMES: Record<string, string> = {
   en: 'English',
@@ -29,6 +36,8 @@ let geminiModelCooldownUntil = 0;
 interface CachedAiResponse {
   answer: string;
   sources: Array<{ title: string; uri: string }>;
+  images?: MetaAiImage[];
+  mapData?: MetaAiMapLocation | null;
   cachedAt: number;
 }
 
@@ -93,12 +102,15 @@ function buildMetaAiRequest(
   rawHistory: any[],
   lowBandwidth = false,
   englishMeaning?: string,
-  webContext?: MultiWebsiteVerificationResult | null
+  webContext?: MultiWebsiteVerificationResult | null,
+  mapData?: MetaAiMapLocation | null
 ) {
   const targetLanguageName = LANGUAGE_NAMES[langCode] || LANGUAGE_NAMES.en;
   const systemParts = [
-    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that verifies information across Google Search and more than 10 trusted websites (prioritizing gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw, reuters.com, un.org, britannica.com, official .gov/.edu portals, and open news/web authorities) before answering so every response is 100% accurate.',
-    'PRIMARY SOURCE RULE: Do NOT mostly depend on Wikipedia. Base your verification and citations primarily on official, government, institutional, academic, and news websites (gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw, etc.). Only reference Wikipedia as a last resort if open websites lack coverage.',
+    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that verifies information across Google Search and more than 10 trusted websites (prioritizing gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw / caff.ur.ac.rw, rab.gov.rw, minagri.gov.rw, fao.org, plantvillage.psu.edu, cabi.org, rhs.org.uk, kew.org, ipm.ucanr.edu, extension.umn.edu, cgiar.org, un.org, and official .gov/.edu/research portals) before answering so every response is 100% accurate.',
+    'PRIMARY SOURCE RULE: Do NOT mostly depend on Wikipedia. Base your verification and citations primarily on government, academic, institutional, agriculture platforms, and reputable news websites (gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw, fao.org, rab.gov.rw, plantvillage.psu.edu, cabi.org, rhs.org.uk, kew.org, etc.). Only reference Wikipedia as a last resort if open websites lack coverage.',
+    'PLANT & AGRICULTURE RULE: When asked about plants, crops, plant life, plant diseases, symptoms, treatment, care, how to grow plants, or pest control, verify across agriculture and plant-science portals (fao.org, rab.gov.rw, minagri.gov.rw, plantvillage.psu.edu, cabi.org, rhs.org.uk, kew.org, ipm.ucanr.edu, extension.umn.edu) and organize practical verified details clearly (Growing & Care, Disease Symptoms, Treatment, and Pest Control as relevant).',
+    'CO-FOUNDER PROFILE RULE: ONLY if the user specifically asks who is the co-founder (or founder/creator) of ElieChat, answer with this verified profile: Elie MANIRAKIZA, Rwandan student at UR CAFF in Crop Production, born on 25/07/2006 in Nyagatare District, Tabagwe Sector, who studied MCB in A-Level at Tabagwe. Do NOT mention this biography on unrelated questions.',
     `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. You understand Kinyarwanda, Swahili, French, and English fluently. Only use another language briefly if the user explicitly asks to translate something.`,
     'ANALYSIS-BEFORE-ANSWER RULE: Structure every factual response into two clear parts in order: (1) first, a concise "**Cross-Website Analysis:**" (localized into the user language) comparing what multiple independent websites confirm; (2) second, "**Verified Answer:**" (localized into the user language) giving the accurate, synthesized final answer. Never guess or invent statistics, dates, URLs, or quotes.',
     lowBandwidth
@@ -120,6 +132,11 @@ function buildMetaAiRequest(
   const contextLines: string[] = [];
   if (englishMeaning && englishMeaning.toLowerCase() !== rawQuery.trim().toLowerCase()) {
     contextLines.push(`[Kinyarwanda/Question context in English for Google & web search: ${englishMeaning}]`);
+  }
+  if (mapData) {
+    contextLines.push(
+      `[Verified Location (interactive Google Map & photo gallery are displayed automatically to the user in the UI — do not invent coordinates): ${mapData.name}${mapData.address ? `, ${mapData.address}` : ''} | Coordinates: ${mapData.lat.toFixed(5)}, ${mapData.lng.toFixed(5)} | Map: ${mapData.googleMapsUri}]`
+    );
   }
   if (webContext && webContext.hits.length > 0) {
     const nonWikiHits = webContext.hits.filter((h) => !h.domain.includes('wikipedia.org'));
@@ -345,6 +362,18 @@ export async function handleMetaAiAsk(req: any, res: any) {
     const bilingual = await detectAndTranslateQuery(rawQuery, requestedLang);
     const langCode = bilingual.effectiveReplyLang;
 
+    // Strictly return Elie MANIRAKIZA profile ONLY when asked who co-founded ElieChat
+    if (isElieChatCoFounderQuestion(rawQuery) || isElieChatCoFounderQuestion(bilingual.englishQuery)) {
+      const profileRes = getElieChatCoFounderAnswer(langCode);
+      await waitMinVerifyWindow();
+      return res.status(200).json({
+        answer: profileRes.answer,
+        sources: profileRes.sources,
+        language: langCode,
+        engine: profileRes.engine,
+      });
+    }
+
     // Return verified deterministic or real-time telemetry answers (100% math, unit, FX, clock, weather accuracy)
     const exactToolResult =
       (await tryDeterministicOrLiveTool(rawQuery, langCode)) ||
@@ -367,12 +396,17 @@ export async function handleMetaAiAsk(req: any, res: any) {
       return res.status(200).json({
         answer: cached.answer,
         sources: cached.sources,
+        ...(cached.images && cached.images.length > 0 ? { images: cached.images } : {}),
+        ...(cached.mapData ? { mapData: cached.mapData } : {}),
         language: langCode,
         cached: true,
       });
     }
 
-    const runSelfFallback = async (preFetchedWeb?: MultiWebsiteVerificationResult) => {
+    const runSelfFallback = async (
+      preFetchedWeb?: MultiWebsiteVerificationResult,
+      preFetchedMedia?: { mapData: MetaAiMapLocation | null; images: MetaAiImage[] }
+    ) => {
       const selfRes = await answerWithMetaAiSelfEngine({
         query: rawQuery,
         language: langCode,
@@ -381,14 +415,22 @@ export async function handleMetaAiAsk(req: any, res: any) {
         allowDuckDuckGo: true,
         allowWebSearch: true,
         preFetchedWeb,
+        preFetchedMedia,
       });
       if (canCacheStateless && selfRes.answer) {
-        setCachedAiResponse(cacheKey, { answer: selfRes.answer, sources: selfRes.sources });
+        setCachedAiResponse(cacheKey, {
+          answer: selfRes.answer,
+          sources: selfRes.sources,
+          images: selfRes.images,
+          mapData: selfRes.mapData,
+        });
       }
       await waitMinVerifyWindow();
       return res.status(200).json({
         answer: selfRes.answer,
         sources: selfRes.sources,
+        ...(selfRes.images && selfRes.images.length > 0 ? { images: selfRes.images } : {}),
+        ...(selfRes.mapData ? { mapData: selfRes.mapData } : {}),
         language: selfRes.effectiveLanguage || langCode,
         engine: selfRes.engine,
       });
@@ -399,12 +441,19 @@ export async function handleMetaAiAsk(req: any, res: any) {
       return await runSelfFallback();
     }
 
-    // Gather >8 verified websites before/alongside Gemini so answers are cross-checked and full citations are returned
-    const webVerify = await verifyAcrossMultipleWebsites(bilingual.englishQuery || rawQuery, {
-      lowBandwidth,
-      includeNews: true,
-      deepReadPages: !lowBandwidth,
-    }).catch(() => null);
+    // Gather >10 verified websites + optional Google Maps & picture context in parallel
+    const searchQueryForMedia = bilingual.englishQuery || rawQuery;
+    const [webVerify, mediaCtx] = await Promise.all([
+      verifyAcrossMultipleWebsites(searchQueryForMedia, {
+        lowBandwidth,
+        includeNews: true,
+        deepReadPages: !lowBandwidth,
+      }).catch(() => null),
+      gatherPicturesAndMapContext(searchQueryForMedia, { lowBandwidth }).catch(() => ({
+        mapData: null,
+        images: [] as MetaAiImage[],
+      })),
+    ]);
 
     const { systemInstruction, contents } = buildMetaAiRequest(
       langCode,
@@ -412,7 +461,8 @@ export async function handleMetaAiAsk(req: any, res: any) {
       rawHistory,
       lowBandwidth,
       bilingual.wasTranslated ? bilingual.englishQuery : undefined,
-      webVerify
+      webVerify,
+      mediaCtx.mapData
     );
 
     const callHydrogen = async (withSearch: boolean, timeoutMs: number) => {
@@ -453,7 +503,7 @@ export async function handleMetaAiAsk(req: any, res: any) {
 
       const answer = response.text?.trim();
       if (!answer) {
-        return await runSelfFallback(webVerify || undefined);
+        return await runSelfFallback(webVerify || undefined, mediaCtx);
       }
 
       const sources = extractGroundingSources(
@@ -462,20 +512,33 @@ export async function handleMetaAiAsk(req: any, res: any) {
         new Set<string>(),
         webVerify?.hits || []
       );
+      if (mediaCtx.mapData && !sources.some((s) => s.uri === mediaCtx.mapData!.googleMapsUri)) {
+        sources.unshift({
+          title: `Google Maps · ${mediaCtx.mapData.name}`,
+          uri: mediaCtx.mapData.googleMapsUri,
+        });
+      }
       if (canCacheStateless) {
-        setCachedAiResponse(cacheKey, { answer, sources });
+        setCachedAiResponse(cacheKey, {
+          answer,
+          sources,
+          images: mediaCtx.images,
+          mapData: mediaCtx.mapData,
+        });
       }
 
       await waitMinVerifyWindow();
       return res.status(200).json({
         answer,
         sources,
+        ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
+        ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
         language: langCode,
       });
     } catch (geminiErr: any) {
       console.warn('Meta AI Gemini unavailable, answering via self web engine:', geminiErr?.message || geminiErr);
       geminiModelCooldownUntil = Date.now() + 2 * 60 * 1000;
-      return await runSelfFallback(webVerify || undefined);
+      return await runSelfFallback(webVerify || undefined, mediaCtx);
     }
   } catch (err: any) {
     console.error('Meta AI endpoint error:', err);
@@ -568,6 +631,22 @@ export async function handleMetaAiStream(req: any, res: any) {
     const bilingual = await detectAndTranslateQuery(rawQuery, requestedLang);
     const langCode = bilingual.effectiveReplyLang;
 
+    // Strictly return Elie MANIRAKIZA profile ONLY when asked who co-founded ElieChat
+    if (isElieChatCoFounderQuestion(rawQuery) || isElieChatCoFounderQuestion(bilingual.englishQuery)) {
+      const profileRes = getElieChatCoFounderAnswer(langCode);
+      await waitMinVerifyWindow(langCode, profileRes.sources.length);
+      if (clientClosed) return res.end();
+      sendSse({ type: 'chunk', text: profileRes.answer });
+      sendSse({
+        type: 'done',
+        answer: profileRes.answer,
+        sources: profileRes.sources,
+        language: langCode,
+        engine: profileRes.engine,
+      });
+      return res.end();
+    }
+
     const exactToolResult =
       (await tryDeterministicOrLiveTool(rawQuery, langCode)) ||
       (bilingual.wasTranslated ? await tryDeterministicOrLiveTool(bilingual.englishQuery, langCode) : null);
@@ -596,13 +675,18 @@ export async function handleMetaAiStream(req: any, res: any) {
         type: 'done',
         answer: cached.answer,
         sources: cached.sources,
+        ...(cached.images && cached.images.length > 0 ? { images: cached.images } : {}),
+        ...(cached.mapData ? { mapData: cached.mapData } : {}),
         language: langCode,
         cached: true,
       });
       return res.end();
     }
 
-    const streamSelfFallback = async (preFetchedWeb?: MultiWebsiteVerificationResult) => {
+    const streamSelfFallback = async (
+      preFetchedWeb?: MultiWebsiteVerificationResult,
+      preFetchedMedia?: { mapData: MetaAiMapLocation | null; images: MetaAiImage[] }
+    ) => {
       const selfRes = await answerWithMetaAiSelfEngine({
         query: rawQuery,
         language: langCode,
@@ -611,9 +695,15 @@ export async function handleMetaAiStream(req: any, res: any) {
         allowDuckDuckGo: true,
         allowWebSearch: true,
         preFetchedWeb,
+        preFetchedMedia,
       });
       if (canCacheStateless && selfRes.answer) {
-        setCachedAiResponse(cacheKey, { answer: selfRes.answer, sources: selfRes.sources });
+        setCachedAiResponse(cacheKey, {
+          answer: selfRes.answer,
+          sources: selfRes.sources,
+          images: selfRes.images,
+          mapData: selfRes.mapData,
+        });
       }
       await waitMinVerifyWindow(selfRes.effectiveLanguage || langCode, selfRes.sources.length);
       if (clientClosed) return res.end();
@@ -622,6 +712,8 @@ export async function handleMetaAiStream(req: any, res: any) {
         type: 'done',
         answer: selfRes.answer,
         sources: selfRes.sources,
+        ...(selfRes.images && selfRes.images.length > 0 ? { images: selfRes.images } : {}),
+        ...(selfRes.mapData ? { mapData: selfRes.mapData } : {}),
         language: selfRes.effectiveLanguage || langCode,
         engine: selfRes.engine,
       });
@@ -633,11 +725,18 @@ export async function handleMetaAiStream(req: any, res: any) {
       return await streamSelfFallback();
     }
 
-    const webVerify = await verifyAcrossMultipleWebsites(bilingual.englishQuery || rawQuery, {
-      lowBandwidth,
-      includeNews: true,
-      deepReadPages: !lowBandwidth,
-    }).catch(() => null);
+    const searchQueryForMedia = bilingual.englishQuery || rawQuery;
+    const [webVerify, mediaCtx] = await Promise.all([
+      verifyAcrossMultipleWebsites(searchQueryForMedia, {
+        lowBandwidth,
+        includeNews: true,
+        deepReadPages: !lowBandwidth,
+      }).catch(() => null),
+      gatherPicturesAndMapContext(searchQueryForMedia, { lowBandwidth }).catch(() => ({
+        mapData: null,
+        images: [] as MetaAiImage[],
+      })),
+    ]);
 
     const { systemInstruction, contents } = buildMetaAiRequest(
       langCode,
@@ -645,7 +744,8 @@ export async function handleMetaAiStream(req: any, res: any) {
       rawHistory,
       lowBandwidth,
       bilingual.wasTranslated ? bilingual.englishQuery : undefined,
-      webVerify
+      webVerify,
+      mediaCtx.mapData
     );
 
     let fullAnswer = '';
@@ -747,13 +847,24 @@ export async function handleMetaAiStream(req: any, res: any) {
     const finalAnswer = fullAnswer.trim();
     if (!finalAnswer && !clientClosed) {
       geminiModelCooldownUntil = Date.now() + 2 * 60 * 1000;
-      return await streamSelfFallback(webVerify || undefined);
+      return await streamSelfFallback(webVerify || undefined, mediaCtx);
     }
 
     extractGroundingSources(undefined, sources, seenUris, webVerify?.hits || []);
+    if (mediaCtx.mapData && !sources.some((s) => s.uri === mediaCtx.mapData!.googleMapsUri)) {
+      sources.unshift({
+        title: `Google Maps · ${mediaCtx.mapData.name}`,
+        uri: mediaCtx.mapData.googleMapsUri,
+      });
+    }
 
     if (canCacheStateless && finalAnswer) {
-      setCachedAiResponse(cacheKey, { answer: finalAnswer, sources });
+      setCachedAiResponse(cacheKey, {
+        answer: finalAnswer,
+        sources,
+        images: mediaCtx.images,
+        mapData: mediaCtx.mapData,
+      });
     }
     await waitMinVerifyWindow(langCode, sources.length);
     if (clientClosed) return res.end();
@@ -762,6 +873,8 @@ export async function handleMetaAiStream(req: any, res: any) {
       type: 'done',
       answer: finalAnswer,
       sources,
+      ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
+      ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
       language: langCode,
     });
     return res.end();
@@ -784,6 +897,8 @@ export async function handleMetaAiStream(req: any, res: any) {
           type: 'done',
           answer: selfRes.answer,
           sources: selfRes.sources,
+          ...(selfRes.images && selfRes.images.length > 0 ? { images: selfRes.images } : {}),
+          ...(selfRes.mapData ? { mapData: selfRes.mapData } : {}),
           language: selfRes.effectiveLanguage || requestedLang,
           engine: selfRes.engine,
         });

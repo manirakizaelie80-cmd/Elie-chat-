@@ -344,6 +344,8 @@ export function isTrustedAuthorityDomain(host: string): boolean {
   return (
     host === 'gov.rw' ||
     host.endsWith('.gov.rw') ||
+    host === 'rab.gov.rw' ||
+    host === 'minagri.gov.rw' ||
     host === 'ur.ac.rw' ||
     host.endsWith('.ur.ac.rw') ||
     host.endsWith('.ac.rw') ||
@@ -358,6 +360,29 @@ export function isTrustedAuthorityDomain(host: string): boolean {
     host === 'bbc.co.uk' ||
     host.endsWith('.bbc.com') ||
     host.endsWith('britannica.com') ||
+    host === 'fao.org' ||
+    host.endsWith('.fao.org') ||
+    host === 'plantvillage.psu.edu' ||
+    host === 'cabi.org' ||
+    host.endsWith('.cabi.org') ||
+    host === 'cabidigitallibrary.org' ||
+    host === 'plantwiseplusknowledgebank.org' ||
+    host === 'rhs.org.uk' ||
+    host.endsWith('.rhs.org.uk') ||
+    host === 'kew.org' ||
+    host.endsWith('.kew.org') ||
+    host === 'ipm.ucanr.edu' ||
+    host === 'extension.umn.edu' ||
+    host === 'apsnet.org' ||
+    host === 'gardeningknowhow.com' ||
+    host === 'almanac.com' ||
+    host === 'cgiar.org' ||
+    host.endsWith('.cgiar.org') ||
+    host === 'iita.org' ||
+    host === 'cipotato.org' ||
+    host === 'eol.org' ||
+    host === 'inaturalist.org' ||
+    host === 'gbif.org' ||
     host.endsWith('.gov') ||
     host.endsWith('.edu') ||
     host === 'un.org' ||
@@ -371,6 +396,12 @@ export function isTrustedAuthorityDomain(host: string): boolean {
     host === 'nature.com' ||
     host === 'sciencedirect.com' ||
     host === 'nih.gov'
+  );
+}
+
+export function isPlantOrAgricultureQuery(query: string): boolean {
+  return /\b(plant|plants|crop|crops|agriculture|agricultural|farming|farm|agronomy|horticulture|botany|soil|fertilizer|compost|seed|seeds|seedling|harvest|yield|irrigation|pruning|propagate|cultivat\w*|grow|growing|plant care|leaf|leaves|root|roots|stem|flower|fruit|blight|rust|wilt|mosaic|mildew|rot|leaf spot|fungus|fungal|bacteria|bacterial|viral|virus|disease|diseases|symptom|symptoms|treatment|treat|cure|remedy|pest|pests|insect|insects|aphid|aphids|caterpillar|armyworm|weevil|mite|mites|nematode|beetle|whitefly|locust|pesticide|fungicide|organic control|ipm|banana|maize|corn|cassava|beans|bean|potato|tomato|coffee|tea|rice|wheat|sorghum|avocado|mango|cabbage|onion|passion fruit|soybean|igihingwa|ibihingwa|ubuhinzi|igiti|ibiti|imbuto|indwara|ibimenyetso|umuti|kuvura|udukoko|kurwanya|guhinga|fumbire|ifumbire|ubutaka|ibibabi|imizi|ikigori|ibigori|ibishyimbo|ibirayi|imyumbati|igitoki|insina|ikawa|icyayi|umuceri|inyanya|plante|plantes|maladie|sympt[oô]mes|traitement|ravageur|mmea|mimea|ugonjwa|dalili|matibabu|wadudu|kilimo)\b/i.test(
+    query
   );
 }
 
@@ -512,38 +543,62 @@ export async function searchDuckDuckGoWebViaJina(query: string, limit = 18): Pro
 }
 
 /**
- * Targeted parallel query checking primary global & Rwandan non-Wikipedia authorities
- * (gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, reuters.com, un.org, britannica.com).
+ * Targeted parallel query checking primary global, Rwandan & agricultural non-Wikipedia authorities
+ * (gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, fao.org, plantvillage, cabi, rhs, rab.gov.rw).
  */
 export async function searchTrustedAuthorityWebsites(query: string): Promise<WebSearchHit[]> {
   const cleanKeywords = extractQueryKeywords(query);
   if (cleanKeywords.length === 0) return [];
 
-  const siteFilter =
+  const isAgri = isPlantOrAgricultureQuery(query);
+  const coreFilter =
     '(site:gov.rw OR site:bbc.com OR site:igihe.com OR site:worldbank.org OR site:ur.ac.rw OR site:reuters.com OR site:un.org OR site:britannica.com)';
-  const scopedQuery = `${siteFilter} ${query}`;
+  const agriFilter =
+    '(site:fao.org OR site:cabi.org OR site:plantvillage.psu.edu OR site:rhs.org.uk OR site:rab.gov.rw OR site:minagri.gov.rw OR site:kew.org OR site:ipm.ucanr.edu OR site:extension.umn.edu OR site:gardeningknowhow.com)';
 
-  const [ddgTxt, bingTxt] = await Promise.all([
+  const scopedCore = `${coreFilter} ${query}`;
+  const scopedAgri = `${agriFilter} ${query}`;
+
+  const fetches: Array<Promise<string | null>> = [
     fetchTextWithTimeout(
-      `https://r.jina.ai/https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(scopedQuery)}`,
+      `https://r.jina.ai/https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(scopedCore)}`,
       3800,
       'text/plain'
     ),
     fetchTextWithTimeout(
-      `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(scopedQuery)}&count=15`,
+      `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(scopedCore)}&count=15`,
       3800,
       'text/plain'
     ),
-  ]);
+  ];
+
+  if (isAgri) {
+    fetches.push(
+      fetchTextWithTimeout(
+        `https://r.jina.ai/https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(scopedAgri)}`,
+        3800,
+        'text/plain'
+      ),
+      fetchTextWithTimeout(
+        `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(scopedAgri)}&count=15`,
+        3800,
+        'text/plain'
+      )
+    );
+  }
+
+  const [ddgTxt, bingTxt, agriDdgTxt, agriBingTxt] = await Promise.all(fetches);
 
   const ddgHits = ddgTxt ? parseDdgLiteMarkdown(ddgTxt, query, 14, 'authority-ddg') : [];
   const bingHits = bingTxt ? parseBingMarkdown(bingTxt, query, 14, 'authority-bing') : [];
+  const agriDdgHits = agriDdgTxt ? parseDdgLiteMarkdown(agriDdgTxt, query, 14, 'agri-ddg') : [];
+  const agriBingHits = agriBingTxt ? parseBingMarkdown(agriBingTxt, query, 14, 'agri-bing') : [];
 
   // Keep only results with genuine keyword overlap so off-topic pages from those sites aren't included
-  return [...ddgHits, ...bingHits].filter((h) => {
+  return [...agriDdgHits, ...agriBingHits, ...ddgHits, ...bingHits].filter((h) => {
     const low = `${h.title} ${h.snippet}`.toLowerCase();
     const matched = cleanKeywords.filter((w) => low.includes(w)).length;
-    return matched >= Math.min(2, cleanKeywords.length) || h.score >= 52;
+    return matched >= Math.min(2, cleanKeywords.length) || h.score >= 50;
   });
 }
 

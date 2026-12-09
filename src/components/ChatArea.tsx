@@ -47,12 +47,15 @@ import {
   META_AI_ROOM_ID,
   META_AI_SYNC_EVENT,
   MetaAiEntry,
+  MetaAiImage,
+  MetaAiMapLocation,
   MetaAiSource,
   clearMetaAiHistory,
   loadMetaAiHistory,
   saveMetaAiHistory,
   streamMetaAiQuestion,
 } from '../utils/metaAiClient';
+import { MetaAiImageStrip, MetaAiMapCard } from './MetaAiMapCard';
 
 function renderMetaAiFormattedText(text: string): React.ReactNode {
   const lines = text.split('\n');
@@ -223,6 +226,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [inlineMetaQuery, setInlineMetaQuery] = useState<string | null>(null);
   const [inlineMetaAnswer, setInlineMetaAnswer] = useState('');
   const [inlineMetaSources, setInlineMetaSources] = useState<MetaAiSource[]>([]);
+  const [inlineMetaImages, setInlineMetaImages] = useState<MetaAiImage[]>([]);
+  const [inlineMetaMapData, setInlineMetaMapData] = useState<MetaAiMapLocation | null>(null);
   const [inlineMetaStreaming, setInlineMetaStreaming] = useState(false);
   const [inlineMetaStatus, setInlineMetaStatus] = useState('');
   const [inlineMetaError, setInlineMetaError] = useState<string | null>(null);
@@ -243,6 +248,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setInlineMetaQuery(null);
     setInlineMetaAnswer('');
     setInlineMetaSources([]);
+    setInlineMetaImages([]);
+    setInlineMetaMapData(null);
     setInlineMetaStreaming(false);
     setInlineMetaError(null);
   }, [currentUser.id]);
@@ -264,6 +271,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setInlineMetaQuery(null);
     setInlineMetaAnswer('');
     setInlineMetaSources([]);
+    setInlineMetaImages([]);
+    setInlineMetaMapData(null);
     setInlineMetaStreaming(false);
     setInlineMetaError(null);
   }, [currentRoom?.id, directUser?.id]);
@@ -590,14 +599,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           )
         );
       },
-      onDone: (finalAnswer, sources) => {
+      onDone: (finalAnswer, sources, media) => {
         metaStreamingLocallyRef.current = false;
         setMetaAiLoading(false);
         setMetaAiStatus('');
         setMetaAiEntries((prev) => {
           const updated = prev.map((item) =>
             item.id === assistantId
-              ? { ...item, text: finalAnswer, sources, isStreaming: false }
+              ? {
+                  ...item,
+                  text: finalAnswer,
+                  sources,
+                  images: media?.images,
+                  mapData: media?.mapData,
+                  isStreaming: false,
+                }
               : item
           );
           saveMetaAiHistory(updated, currentUser.id);
@@ -634,6 +650,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setInlineMetaQuery(clean);
     setInlineMetaAnswer('');
     setInlineMetaSources([]);
+    setInlineMetaImages([]);
+    setInlineMetaMapData(null);
     setInlineMetaError(null);
     setInlineMetaStatus(strings.metaAiStreaming);
     setInlineMetaStreaming(true);
@@ -651,9 +669,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       onChunk: (_delta, accumulated) => {
         setInlineMetaAnswer(accumulated);
       },
-      onDone: (finalAnswer, sources) => {
+      onDone: (finalAnswer, sources, media) => {
         setInlineMetaAnswer(finalAnswer);
         setInlineMetaSources(sources);
+        setInlineMetaImages(media?.images || []);
+        setInlineMetaMapData(media?.mapData || null);
         setInlineMetaStreaming(false);
         setInlineMetaStatus('');
       },
@@ -1366,6 +1386,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           </div>
                         )}
 
+                        {!isUser && entry.mapData && (
+                          <MetaAiMapCard mapData={entry.mapData} />
+                        )}
+
+                        {!isUser && entry.images && entry.images.length > 0 && (
+                          <MetaAiImageStrip images={entry.images} />
+                        )}
+
                         {!isUser && entry.sources && entry.sources.length > 0 && (
                           <div className="pt-2 border-t border-slate-800/80 flex items-center gap-2 min-w-0">
                             <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 shrink-0 whitespace-nowrap">
@@ -1888,6 +1916,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   setInlineMetaQuery(null);
                   setInlineMetaAnswer('');
                   setInlineMetaSources([]);
+                  setInlineMetaImages([]);
+                  setInlineMetaMapData(null);
                   setInlineMetaStreaming(false);
                   setInlineMetaError(null);
                 }}
@@ -1916,6 +1946,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 <span>{inlineMetaStatus || strings.metaAiStreaming}</span>
               </div>
             )}
+
+            {inlineMetaMapData && <MetaAiMapCard mapData={inlineMetaMapData} />}
+
+            {inlineMetaImages.length > 0 && <MetaAiImageStrip images={inlineMetaImages} />}
 
             {inlineMetaSources.length > 0 && (
               <div className="pt-1.5 border-t border-slate-800/80 flex items-center gap-2 min-w-0">

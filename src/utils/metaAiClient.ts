@@ -2,8 +2,10 @@ import { AppLanguage } from '../types';
 import { isLowBandwidthConnection } from './networkSaver';
 import { answerWithMetaAiSelfEngine, isVolatileLiveQuery } from './metaAiSelfEngine';
 import { MIN_META_AI_VERIFY_MS, sleepWithAbort } from './metaAiWebAndRw';
+import type { MetaAiImage, MetaAiMapLocation } from './metaAiMediaAndMaps';
 
 export { isLowBandwidthConnection } from './networkSaver';
+export type { MetaAiImage, MetaAiMapLocation } from './metaAiMediaAndMaps';
 
 export const META_AI_ROOM_ID = 'meta-ai-assistant';
 export const META_AI_SYNC_EVENT = 'elie-meta-ai-updated';
@@ -24,12 +26,19 @@ export interface MetaAiSource {
   uri: string;
 }
 
+export interface MetaAiMediaPayload {
+  images?: MetaAiImage[];
+  mapData?: MetaAiMapLocation | null;
+}
+
 export interface MetaAiEntry {
   id: string;
   role: 'user' | 'assistant';
   text: string;
   language: AppLanguage;
   sources?: MetaAiSource[];
+  images?: MetaAiImage[];
+  mapData?: MetaAiMapLocation | null;
   timestamp: number;
   isStreaming?: boolean;
 }
@@ -37,6 +46,8 @@ export interface MetaAiEntry {
 interface ClientCacheEntry {
   answer: string;
   sources: MetaAiSource[];
+  images?: MetaAiImage[];
+  mapData?: MetaAiMapLocation | null;
   cachedAt: number;
 }
 
@@ -100,12 +111,15 @@ function saveCachedMetaAiAnswer(
   userId: string,
   cacheKey: string,
   answer: string,
-  sources: MetaAiSource[]
+  sources: MetaAiSource[],
+  media?: MetaAiMediaPayload
 ): void {
   if (!userId.trim() || !answer.trim()) return;
   const entry: ClientCacheEntry = {
     answer: answer.trim(),
     sources,
+    ...(media?.images && media.images.length > 0 ? { images: media.images } : {}),
+    ...(media?.mapData ? { mapData: media.mapData } : {}),
     cachedAt: Date.now(),
   };
 
@@ -229,7 +243,7 @@ export interface StreamMetaAiOptions {
   signal?: AbortSignal;
   onStatus?: (statusText: string) => void;
   onChunk: (deltaText: string, accumulatedText: string) => void;
-  onDone: (finalAnswer: string, sources: MetaAiSource[]) => void;
+  onDone: (finalAnswer: string, sources: MetaAiSource[], media?: MetaAiMediaPayload) => void;
   onError: (errorMessage: string) => void;
 }
 
@@ -245,7 +259,12 @@ async function fetchCompactMetaAi({
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
   lowBandwidth: boolean;
   signal?: AbortSignal;
-}): Promise<{ answer: string; sources: MetaAiSource[] }> {
+}): Promise<{
+  answer: string;
+  sources: MetaAiSource[];
+  images?: MetaAiImage[];
+  mapData?: MetaAiMapLocation | null;
+}> {
   const maxAttempts = 2;
   let lastError: any;
 
@@ -281,11 +300,14 @@ async function fetchCompactMetaAi({
 
       const answer = typeof data.answer === 'string' ? data.answer.trim() : '';
       const sources: MetaAiSource[] = Array.isArray(data.sources) ? data.sources : [];
+      const images: MetaAiImage[] | undefined = Array.isArray(data.images) ? data.images : undefined;
+      const mapData: MetaAiMapLocation | null | undefined =
+        data.mapData && typeof data.mapData.lat === 'number' ? data.mapData : undefined;
       if (!answer) {
         throw new Error(data.error || 'No answer returned.');
       }
 
-      return { answer, sources };
+      return { answer, sources, images, mapData };
     } catch (err: any) {
       lastError = err;
       if (signal?.aborted || (err?.name === 'AbortError' && signal?.aborted)) {
@@ -366,7 +388,10 @@ export async function streamMetaAiQuestion({
     await waitMinVerifyWindow();
     if (signal?.aborted) return;
     onChunk(cached.answer, cached.answer);
-    onDone(cached.answer, cached.sources);
+    onDone(cached.answer, cached.sources, {
+      images: cached.images,
+      mapData: cached.mapData,
+    });
     return;
   }
 
@@ -378,18 +403,18 @@ export async function streamMetaAiQuestion({
   // On slow internet (<= 5 Mbps) or Low-Data mode, skip SSE streaming and use compact single-request JSON directly
   if (lowBandwidth) {
     try {
-      const { answer, sources } = await fetchCompactMetaAi({
+      const { answer, sources, images, mapData } = await fetchCompactMetaAi({
         query: cleanQuery,
         language,
         history: compactHistory,
         lowBandwidth: true,
         signal,
       });
-      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
+      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources, { images, mapData });
       await waitMinVerifyWindow();
       if (signal?.aborted) return;
       onChunk(answer, answer);
-      onDone(answer, sources);
+      onDone(answer, sources, { images, mapData });
     } catch {
       if (signal?.aborted) return;
       // Seamless browser-side self-answering engine fallback (works without API key or backend)
@@ -402,11 +427,15 @@ export async function streamMetaAiQuestion({
           allowDuckDuckGo: true,
           allowWebSearch: true,
         });
-        if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
+        const media: MetaAiMediaPayload = {
+          images: selfRes.images,
+          mapData: selfRes.mapData,
+        };
+        if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources, media);
         await waitMinVerifyWindow();
         if (signal?.aborted) return;
         onChunk(selfRes.answer, selfRes.answer);
-        onDone(selfRes.answer, selfRes.sources);
+        onDone(selfRes.answer, selfRes.sources, media);
       } catch (selfErr: any) {
         if (signal?.aborted) return;
         onError(isNetworkFailure(selfErr) ? formatFriendlyNetworkError() : (selfErr?.message || formatFriendlyNetworkError()));
@@ -458,12 +487,16 @@ export async function streamMetaAiQuestion({
       const data = await response.json().catch(() => ({}));
       const answer = typeof data.answer === 'string' ? data.answer.trim() : '';
       const sources = Array.isArray(data.sources) ? data.sources : [];
+      const media: MetaAiMediaPayload = {
+        images: Array.isArray(data.images) ? data.images : undefined,
+        mapData: data.mapData && typeof data.mapData.lat === 'number' ? data.mapData : undefined,
+      };
       if (!answer) throw new Error(data.error || 'No answer returned.');
-      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
+      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources, media);
       await waitMinVerifyWindow();
       if (signal?.aborted) return;
       onChunk(answer, answer);
-      onDone(answer, sources);
+      onDone(answer, sources, media);
       return;
     }
 
@@ -502,10 +535,14 @@ export async function streamMetaAiQuestion({
         const finalAnswer =
           typeof evt.answer === 'string' && evt.answer.trim() ? evt.answer.trim() : accumulated.trim();
         const sources: MetaAiSource[] = Array.isArray(evt.sources) ? evt.sources : [];
+        const media: MetaAiMediaPayload = {
+          images: Array.isArray(evt.images) ? evt.images : undefined,
+          mapData: evt.mapData && typeof evt.mapData.lat === 'number' ? evt.mapData : undefined,
+        };
         if (finalAnswer && canUseCache) {
-          saveCachedMetaAiAnswer(safeUserId, cacheKey, finalAnswer, sources);
+          saveCachedMetaAiAnswer(safeUserId, cacheKey, finalAnswer, sources, media);
         }
-        onDone(finalAnswer, sources);
+        onDone(finalAnswer, sources, media);
       } else if (evt.type === 'error') {
         if (firstChunkTimer) {
           clearTimeout(firstChunkTimer);
@@ -552,18 +589,18 @@ export async function streamMetaAiQuestion({
 
     // Automatic fallback to compact /api/ai/ask, then browser-side self engine
     try {
-      const { answer, sources } = await fetchCompactMetaAi({
+      const { answer, sources, images, mapData } = await fetchCompactMetaAi({
         query: cleanQuery,
         language,
         history: compactHistory.slice(-2),
         lowBandwidth: isLowBandwidthConnection(),
         signal,
       });
-      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources);
+      if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources, { images, mapData });
       await waitMinVerifyWindow();
       if (signal?.aborted) return;
       onChunk(answer, answer);
-      onDone(answer, sources);
+      onDone(answer, sources, { images, mapData });
     } catch {
       if (signal?.aborted) return;
       try {
@@ -575,11 +612,15 @@ export async function streamMetaAiQuestion({
           allowDuckDuckGo: true,
           allowWebSearch: true,
         });
-        if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources);
+        const media: MetaAiMediaPayload = {
+          images: selfRes.images,
+          mapData: selfRes.mapData,
+        };
+        if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, selfRes.answer, selfRes.sources, media);
         await waitMinVerifyWindow();
         if (signal?.aborted) return;
         onChunk(selfRes.answer, selfRes.answer);
-        onDone(selfRes.answer, selfRes.sources);
+        onDone(selfRes.answer, selfRes.sources, media);
       } catch (fallbackErr: any) {
         if (signal?.aborted) return;
         onError(

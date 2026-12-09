@@ -49,7 +49,7 @@ export function shouldFetchPicturesForQuery(query: string, lowBandwidth = false)
 function cleanMediaSearchSubject(rawQuery: string): string {
   return rawQuery
     .replace(
-      /\b(show me|show|find|give me|pictures? of|photos? of|images? of|ifoto y'?|amafoto y'?|nyereka|kuri google maps?|on google maps?|google maps?|map of|where is|location of|directions? to|how to grow|how to treat|how to control|symptoms of|treatment for|care for|please)\b/gi,
+      /\b(show me|show|find|give me|pictures? of|photos? of|images? of|ifoto y'?|amafoto y'?|nyereka|kuri google maps?|on google maps?|google maps?|map of|where is|location of|directions? to|how to grow|how to treat|how to control|symptoms of|treatment for|treatment and|pest control|pests|care for|and how|ni gute bahinga|ni gute|kandi bakirinda|please)\b/gi,
       ' '
     )
     .replace(/[?!.,]+/g, ' ')
@@ -294,6 +294,9 @@ async function searchWikimediaCommonsImages(subject: string): Promise<MetaAiImag
     const imgUrl = info?.thumburl || info?.url;
     if (!imgUrl || !isCleanPhotoUrl(imgUrl)) continue;
     const title = String(p.title || subject).replace(/^File:/i, '').replace(/\.[a-z0-9]+$/i, '');
+    if (/\(IA\s|CAT\d{5,}|SER\d{5,}|progress report|pest reporter|proceedings|bulletin|annual report/i.test(title)) {
+      continue;
+    }
     out.push({
       title: title.slice(0, 90),
       url: imgUrl,

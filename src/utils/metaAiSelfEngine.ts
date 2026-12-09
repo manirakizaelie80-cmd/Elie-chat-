@@ -709,9 +709,9 @@ async function tryCurrencyConversion(query: string, lang: AppLanguage): Promise<
 }
 
 async function tryLiveWeather(query: string, lang: AppLanguage): Promise<SelfEngineResult | null> {
-  // Never hijack scientific/general questions like "What is climate change?" or "Why does rain happen?"
+  // Never hijack scientific/general concept questions like "What is climate change?" or "What is weather?"
   if (
-    /\b(what is|why does|how does|what causes|climate change|global warming|acid rain|rain\s*forest|weathering|definition|meaning)\b/i.test(
+    /\b(why does|how does|what causes|what is weather|what is meteorology|climate change|global warming|acid rain|rain\s*forest|weathering|definition|meaning)\b/i.test(
       query
     )
   ) {
@@ -1156,21 +1156,30 @@ async function queryWikidataFact(
     }
   }
 
-  // Build Cross-Website Analysis points before giving the Verified Answer
+  // Build Cross-Website Analysis points before giving the Verified Answer (prioritize entity-relevant sites)
+  const entityLower = intent.entity.toLowerCase();
   const analysisPoints: string[] = [];
   const usedDomains = new Set<string>();
+  const isCleanFactSnippet = (txt: string) =>
+    txt.length >= 35 &&
+    !/%PDF-|\/FlateDecode|\bendobj\b|\/Type\/XRef|\uFFFD{2}/i.test(txt) &&
+    !/\bcapital one\b|\bcapital electric\b|\bcapitol\b|\bsignon\b|\blog in to your\b/i.test(txt);
+
   for (const dr of nonWikiDeepReads) {
     if (usedDomains.has(dr.domain)) continue;
     const firstPara = (dr.extract.split('\n\n')[0] || dr.extract).trim().slice(0, 220);
-    if (firstPara.length >= 40) {
+    if (isCleanFactSnippet(firstPara) && firstPara.toLowerCase().includes(entityLower)) {
       usedDomains.add(dr.domain);
       analysisPoints.push(`- **${dr.domain}:** ${firstPara}`);
     }
     if (analysisPoints.length >= (lowBandwidth ? 2 : 3)) break;
   }
-  for (const h of nonWikiHits) {
+  const entityHits = nonWikiHits.filter((h) => `${h.title} ${h.snippet}`.toLowerCase().includes(entityLower));
+  const fallbackHits = nonWikiHits.filter((h) => !`${h.title} ${h.snippet}`.toLowerCase().includes(entityLower));
+  const rankedNonWikiHits = entityHits.length >= 2 ? entityHits : [...entityHits, ...fallbackHits];
+  for (const h of rankedNonWikiHits) {
     if (analysisPoints.length >= (lowBandwidth ? 2 : 3)) break;
-    if (usedDomains.has(h.domain) || !h.snippet || h.snippet.length < 30) continue;
+    if (usedDomains.has(h.domain) || !h.snippet || !isCleanFactSnippet(h.snippet)) continue;
     usedDomains.add(h.domain);
     analysisPoints.push(`- **${h.domain}:** ${h.snippet.slice(0, 220)}`);
   }
@@ -1694,12 +1703,30 @@ export async function answerWithMetaAiSelfEngine(params: {
     (Boolean(topWeb) && (isNewsOrRecent || !topWiki || topWiki.score < 55));
 
   if (shouldWebLead && webHits.length > 0) {
-    const primaryHit = (isNewsOrRecent ? newsHits[0] || topNonWiki || topWeb : topNonWiki || topWeb)!;
+    const isPdfHit = (h: { url: string; title: string }) =>
+      /\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(h.url) || /^PDF\b/i.test(h.title.trim());
+    const cleanNonPdfHits = nonWikiWebHits.filter((h) => !isPdfHit(h));
+    const leadPool = cleanNonPdfHits.length > 0 ? cleanNonPdfHits : nonWikiWebHits;
+    const leadNewsPool = newsHits.filter((h) => !isPdfHit(h));
+    const primaryHit = (isNewsOrRecent
+      ? leadNewsPool[0] || leadPool[0] || topWeb
+      : leadPool[0] || topWeb)!;
     addSource(primaryHit.title, primaryHit.url);
+
+    const isCleanInsightText = (txt: string): boolean => {
+      const s = txt.trim();
+      if (s.length < 35) return false;
+      if (/^https?:\/\/\S+$/i.test(s)) return false;
+      if (/there are \d+ articles, this page only displays/i.test(s)) return false;
+      if (/%PDF-|\/FlateDecode|\bendobj\b|\/Type\/XRef|\uFFFD{2}/i.test(s)) return false;
+      return true;
+    };
 
     const deepForPrimary = nonWikiDeepReads.find((d) => d.url === primaryHit.url) || multiWeb.deepReads.find((d) => d.url === primaryHit.url);
     const deepExtract =
-      deepForPrimary && deepForPrimary.extract.length > primaryHit.snippet.length
+      deepForPrimary &&
+      deepForPrimary.extract.length > primaryHit.snippet.length &&
+      isCleanInsightText(deepForPrimary.extract)
         ? deepForPrimary.extract
         : null;
 
@@ -1707,14 +1734,6 @@ export async function answerWithMetaAiSelfEngine(params: {
     const leadKeywords = new Set(extractQueryKeywords(deepExtract || primaryHit.snippet));
     const distinctInsights: Array<{ domain: string; text: string }> = [];
     const seenDomainsForBullets = new Set<string>();
-
-    const isCleanInsightText = (txt: string): boolean => {
-      const s = txt.trim();
-      if (s.length < 35) return false;
-      if (/^https?:\/\/\S+$/i.test(s)) return false;
-      if (/there are \d+ articles, this page only displays/i.test(s)) return false;
-      return true;
-    };
 
     for (const dr of nonWikiDeepReads) {
       if (seenDomainsForBullets.has(dr.domain)) continue;

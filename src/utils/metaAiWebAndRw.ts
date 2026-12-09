@@ -441,6 +441,10 @@ function scoreWebResult(query: string, title: string, url: string, snippet: stri
     score += 30;
   }
 
+  if (/\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(url) || /^PDF\b/i.test(title.trim())) {
+    score -= 26;
+  }
+
   if (snippet.length >= 90) score += 12;
   if (snippet.length < 28) score -= 15;
   return score;
@@ -682,11 +686,27 @@ export async function readWebsiteExtract(
   timeoutMs = 3600
 ): Promise<{ title: string; extract: string; url: string } | null> {
   if (!/^https?:\/\//i.test(targetUrl)) return null;
+  if (/\.(pdf|docx?|xlsx?|pptx?|zip|tar|gz)(\?|$)/i.test(targetUrl)) return null;
+
+  const isBinaryOrPdfGarbage = (txt: string): boolean => {
+    const sample = txt.slice(0, 1500);
+    if (/%PDF-|\/FlateDecode|\/Type\/XRef|\bendobj\b|\bxref\b|\/FontDescriptor/i.test(sample)) {
+      return true;
+    }
+    const replacementCount = (sample.match(/\uFFFD/g) || []).length;
+    return replacementCount >= 3;
+  };
+
   const raw = await fetchTextWithTimeout(`https://r.jina.ai/${targetUrl}`, timeoutMs, 'text/plain');
   let title = '';
   let body = '';
 
-  if (raw && raw.length >= 120 && !/Just a moment|Access Denied|403 Forbidden/i.test(raw.slice(0, 300))) {
+  if (
+    raw &&
+    raw.length >= 120 &&
+    !isBinaryOrPdfGarbage(raw) &&
+    !/Just a moment|Access Denied|403 Forbidden/i.test(raw.slice(0, 300))
+  ) {
     const titleMatch = raw.match(/^Title:\s*(.+)$/m);
     title = (titleMatch?.[1] || getHostname(targetUrl) || targetUrl).trim();
     const markerIdx = raw.indexOf('Markdown Content:');
@@ -698,7 +718,7 @@ export async function readWebsiteExtract(
       .replace(/\*{2,}/g, ' ');
   } else {
     const html = await fetchTextWithTimeout(targetUrl, Math.min(timeoutMs, 3200), 'text/html');
-    if (!html || html.length < 200) return null;
+    if (!html || html.length < 200 || isBinaryOrPdfGarbage(html)) return null;
     const tMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     title = decodeXmlEntities(tMatch?.[1] || getHostname(targetUrl) || targetUrl);
     body = html
@@ -713,6 +733,8 @@ export async function readWebsiteExtract(
       .replace(/&#39;|&apos;/g, "'");
   }
 
+  if (isBinaryOrPdfGarbage(body)) return null;
+
   const queryTerms = extractQueryKeywords(focusQuery);
 
   const paragraphs = body
@@ -721,6 +743,7 @@ export async function readWebsiteExtract(
     .filter(
       (p) =>
         p.length >= 60 &&
+        !isBinaryOrPdfGarbage(p) &&
         !/^(cookie|privacy|subscribe|sign in|log in|menu|skip to|copyright|all rights reserved|access denied|enable javascript|advertisement|stock market)/i.test(
           p
         ) &&
@@ -891,7 +914,9 @@ export async function verifyAcrossMultipleWebsites(
       .filter(
         (h) =>
           !h.domain.includes('wikipedia.org') &&
-          !h.url.includes('news.google.com')
+          !h.url.includes('news.google.com') &&
+          !/\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(h.url) &&
+          !/^PDF\b/i.test(h.title.trim())
       )
       .slice(0, 3);
 

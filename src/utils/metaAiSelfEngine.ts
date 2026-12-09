@@ -35,10 +35,10 @@ export function isElieChatCoFounderQuestion(query: string): boolean {
   const q = query.trim();
   if (!q) return false;
   return (
-    /\b(co-?founder|founder|creator|created|founded|started|built|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|aliyeanzisha|co-?fondateur|fondateur)\b[\s\S]*\b(elie\s*chat|this app|this chat|this platform|iyi chat|uru rubuga)\b/i.test(
+    /\b(co-?founder|founder|creator|created|founded|started|built|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|aliyeanzisha|co-?fondateur|fondateur)\b[\s\S]*\b(elie\s*chat|eliechat(?:\/app)?|this\s+(?:eliechat|app|chat|platform)|the\s+(?:app|chat)|iyi\s+(?:app|chat)|uru\s+rubuga)\b/i.test(
       q
     ) ||
-    /\b(elie\s*chat|eliechat)\b[\s\S]*\b(co-?founder|founder|creator|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|co-?fondateur|fondateur)\b/i.test(
+    /\b(elie\s*chat|eliechat(?:\/app)?|this\s+(?:eliechat|app|chat|platform))\b[\s\S]*\b(co-?founder|founder|creator|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|co-?fondateur|fondateur)\b/i.test(
       q
     )
   );
@@ -49,31 +49,31 @@ export function getElieChatCoFounderAnswer(lang: AppLanguage): SelfEngineResult 
     en:
       '**Verified Profile:**\n' +
       'The co-founder of **ElieChat** is **Elie MANIRAKIZA**.\n\n' +
-      '- **Education:** Rwandan student at **UR CAFF** (University of Rwanda – College of Agriculture, Animal Sciences and Veterinary Medicine) studying **Crop Production**.\n' +
+      '- **University & Program:** Rwandan student at **UR CAFF** studying **Crop Production (Y1)**\n' +
       '- **Date of Birth:** **25/07/2006**\n' +
-      '- **Home Origin:** **Nyagatare District, Tabagwe Sector**, Rwanda\n' +
-      '- **Secondary (A-Level):** Studied **MCB** (Mathematics, Chemistry, Biology) in A-Level at **Tabagwe**.',
+      '- **Birthplace / Origin:** **Rwanda, Nyagatare District, Tabagwe Sector**\n' +
+      '- **Secondary (A-Level):** Studied **MCB** at **Tabagwe**',
     rw:
       '**Umwirondoro Wemejwe:**\n' +
-      'Uwatangije (**co-founder**) **ElieChat** ni **Elie MANIRAKIZA**.\n\n' +
-      '- **Amashuri makuru:** Ni Umunyarwanda wiga muri **UR CAFF** (Kaminuza y’u Rwanda, Ishami ry’Ubuhinzi, Ubworozi n’Ubuvuzi bw’Amatungo) mu ishami rya **Crop Production**.\n' +
+      'Uwatangije (**co-founder**) iyi **ElieChat / App** ni **Elie MANIRAKIZA**.\n\n' +
+      '- **Kaminuza n’ishami:** Ni Umunyarwanda wiga muri **UR CAFF** mu ishami rya **Crop Production (Y1)**\n' +
       '- **Itariki y’amavuko:** **25/07/2006**\n' +
-      '- **Aho avuka:** **Akarere ka Nyagatare, Umurenge wa Tabagwe**, mu Rwanda\n' +
-      '- **Amashuri yisumbuye (A-Level):** Yize **MCB** (Imibare, Ubutabire n’Ibinyabuzima) mu cyiciro cya kabiri cy’amashuri yisumbuye (A-Level) i **Tabagwe**.',
+      '- **Aho yavukiye:** **Mu Rwanda, Akarere ka Nyagatare, Umurenge wa Tabagwe**\n' +
+      '- **Amashuri yisumbuye:** Yize **MCB** i **Tabagwe**',
     sw:
       '**Wasifu Uliothibitishwa:**\n' +
-      'Mwanzilishi mwenza (**co-founder**) wa **ElieChat** ni **Elie MANIRAKIZA**.\n\n' +
-      '- **Elimu:** Mwanafunzi wa Rwanda katika **UR CAFF** akisomea **Crop Production**.\n' +
+      'Mwanzilishi mwenza (**co-founder**) wa **ElieChat / App** ni **Elie MANIRAKIZA**.\n\n' +
+      '- **Chuo na Masomo:** Mwanafunzi wa Rwanda katika **UR CAFF** akisomea **Crop Production (Y1)**\n' +
       '- **Tarehe ya kuzaliwa:** **25/07/2006**\n' +
-      '- **Asili:** **Wilaya ya Nyagatare, Sekta ya Tabagwe**, Rwanda\n' +
-      '- **Sekondari (A-Level):** Alisoma **MCB** katika A-Level huko **Tabagwe**.',
+      '- **Mahali alipozaliwa:** **Rwanda, Wilaya ya Nyagatare, Sekta ya Tabagwe**\n' +
+      '- **Sekondari:** Alisoma **MCB** huko **Tabagwe**',
     fr:
       '**Profil vérifié :**\n' +
-      'Le co-fondateur d’**ElieChat** est **Elie MANIRAKIZA**.\n\n' +
-      '- **Formation supérieure :** Étudiant rwandais à l’**UR CAFF** en **Crop Production**.\n' +
+      'Le co-fondateur d’**ElieChat / cette application** est **Elie MANIRAKIZA**.\n\n' +
+      '- **Université & Filière :** Étudiant rwandais à l’**UR CAFF** en **Crop Production (Y1)**\n' +
       '- **Date de naissance :** **25/07/2006**\n' +
-      '- **Origine :** **District de Nyagatare, Secteur de Tabagwe**, Rwanda\n' +
-      '- **Lycée (A-Level) :** A étudié **MCB** en A-Level à **Tabagwe**.',
+      '- **Origine :** **Rwanda, District de Nyagatare, Secteur de Tabagwe**\n' +
+      '- **Études secondaires :** A étudié **MCB** à **Tabagwe**',
   };
 
   return {
@@ -1260,12 +1260,17 @@ async function queryWikidataFact(
 }
 
 function extractCleanTopic(rawQuery: string, history: Array<{ role: string; text: string }> = []): string {
-  let topic = rawQuery.trim().replace(/[?!.]+$/g, '').trim();
+  let topic = rawQuery
+    .trim()
+    .replace(/\b(?:using\s+google\s+maps?|on\s+google\s+maps?|from\s+google\s+maps?|with\s+pictures?|and\s+give\s+images?)\b/gi, ' ')
+    .replace(/[?!.]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
   for (let pass = 0; pass < 3; pass++) {
     const next = topic
       .replace(
-        /^(?:can you\s+|please\s+|could you\s+|would you\s+|tell me\s+|explain\s+|search\s+|find\s+|what is\s+|what are\s+|what was\s+|what were\s+|what does\s+|who is\s+|who was\s+|who are\s+|where is\s+|where are\s+|when was\s+|when did\s+|why is\s+|why does\s+|how does\s+|how do\s+|how to\s+|how many\s+|define\s+|definition of\s+|meaning of\s+|qu'est-ce que\s+|qui est\s+|où est\s+|parle-moi de\s+|explique\s+|ni iki\s+|ni nde\s+|sobanura\s+|mbwira ku\s+|ni nini\s+|nani ni\s+|eleza\s+|nieleze kuhusu\s+)/i,
+        /^(?:can you\s+|please\s+|could you\s+|would you\s+|tell me\s+|explain\s+|search\s+|find\s+|list\s+\d*\s*(?:of\s+)?|name\s+\d*\s*(?:of\s+)?|give\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?|list|examples?)\s*(?:of|for)?\s*|show\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?)?\s*(?:of|for)?\s*|mention\s+\d*\s*|what is\s+|what are\s+|what was\s+|what were\s+|what does\s+|who is\s+|who was\s+|who are\s+|where is\s+|where are\s+|when was\s+|when did\s+|why is\s+|why does\s+|how does\s+|how do\s+|how to\s+|how many\s+|define\s+|definition of\s+|meaning of\s+|describe\s+|qu'est-ce que\s+|qui est\s+|où est\s+|parle-moi de\s+|explique\s+|ni iki\s+|ni nde\s+|sobanura\s+|mbwira ku\s+|rondora\s+|ni nini\s+|nani ni\s+|eleza\s+|nieleze kuhusu\s+|taja\s+|orodhesha\s+)/i,
         ''
       )
       .replace(
@@ -1378,7 +1383,10 @@ function scoreWikiCandidate(topic: string, title: string, extract: string, searc
 
     const extractLower = extract.toLowerCase();
     const matchedInExtract = topicWords.filter((w) => extractLower.includes(w)).length;
-    score += (matchedInExtract / topicWords.length) * 20;
+    score += (matchedInExtract / topicWords.length) * (topicWords.length >= 2 ? 60 : 20);
+    if (topicWords.length >= 2 && matchedInExtract < topicWords.length && matchedInTitle < topicWords.length) {
+      score -= 75;
+    }
   }
 
   // Reward rich summaries, penalize tiny 1-line stubs so factual English articles beat 30-char stubs
@@ -1388,11 +1396,17 @@ function scoreWikiCandidate(topic: string, title: string, extract: string, searc
   return score;
 }
 
-async function queryWikipedia(topic: string, wikiLang: string, sentences: number): Promise<WikiHit[]> {
+async function queryWikipedia(
+  topic: string,
+  wikiLang: string,
+  sentences: number,
+  includeFullSections = false
+): Promise<WikiHit[]> {
+  const effectiveSentences = includeFullSections ? Math.max(sentences, 8) : sentences;
   const endpoint =
     `https://${wikiLang}.wikipedia.org/w/api.php?action=query&generator=search` +
     `&gsrsearch=${encodeURIComponent(topic)}&gsrlimit=4` +
-    `&prop=extracts|info|pageprops&ppprop=disambiguation&inprop=url&exintro=1&explaintext=1&exsentences=${sentences}` +
+    `&prop=extracts|info|pageprops&ppprop=disambiguation&inprop=url&exintro=1&explaintext=1&exlimit=max&exsentences=${effectiveSentences}` +
     `&format=json&origin=*`;
 
   const data = await fetchJsonWithTimeout(endpoint, 4500);
@@ -1496,6 +1510,26 @@ export async function answerWithMetaAiSelfEngine(params: {
   // 0b. ElieChat co-founder profile (strictly ONLY when asked who co-founded/created ElieChat)
   if (isElieChatCoFounderQuestion(query) || isElieChatCoFounderQuestion(searchQuery)) {
     return getElieChatCoFounderAnswer(effectiveLang);
+  }
+
+  // 0c. Simple greetings should get a natural direct reply instead of news search
+  if (
+    /^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|muraho|mwiriwe|mwaramutse|amakuru(?:\s+yawe)?|habari|mambo|bonjour|salut|bonsoir)(?:\s+meta\s*ai|\s+test)?[!?.]*$/i.test(
+      query.trim()
+    )
+  ) {
+    const greetReplies: Record<AppLanguage, string> = {
+      en: 'Hello! I am Meta AI inside ElieChat. Ask me any question—in English, Kinyarwanda, Swahili, or French—or upload an image and I will give you an accurate, verified answer.',
+      rw: 'Muraho! Ndi Meta AI muri ElieChat. Mbaza ikibazo icyo ari cyo cyose—mu Kinyarwanda, Icyongereza, Igiswahili, cyangwa Igifaransa—cyangwa wohereze ifoto nguhe igisubizo cyizewe.',
+      sw: 'Habari! Mimi ni Meta AI ndani ya ElieChat. Niulize swali lolote au pakia picha ili nikupatie jibu sahihi lililohakikiwa.',
+      fr: 'Bonjour ! Je suis Meta AI dans ElieChat. Posez-moi n’importe quelle question ou envoyez une image pour obtenir une réponse vérifiée.',
+    };
+    return {
+      answer: greetReplies[effectiveLang],
+      sources: [],
+      engine: 'self-local',
+      effectiveLanguage: effectiveLang,
+    };
   }
 
   // 1. Exact deterministic calculations, unit conversions, world clock, live FX, and live weather
@@ -1639,13 +1673,70 @@ export async function answerWithMetaAiSelfEngine(params: {
   const nonWikiDeepReads = multiWeb.deepReads.filter((d) => !d.domain.includes('wikipedia.org'));
   const newsHits = nonWikiWebHits.filter((h) => h.engines?.includes('google-news'));
 
-  // Only consult Wikipedia as a strict backup if fewer than 3 non-Wikipedia websites matched
+  const isPdfHit = (h: { url: string; title: string }) =>
+    /\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(h.url) ||
+    /^PDF\b/i.test(h.title.trim()) ||
+    /\b(?:resettlement plan|procurement plan|environmental and social|audit report)\b/i.test(h.title);
+
+  const topicCoreWords = extractQueryKeywords(`${topic} ${searchQuery}`).filter(
+    (w) =>
+      ![
+        'list', 'explain', 'give', 'show', 'image', 'images', 'picture', 'pictures',
+        'photo', 'photos', 'please', 'name', 'examples', 'types', 'kinds',
+        'using', 'google', 'maps', 'map',
+      ].includes(w)
+  );
+  const wantsListFormat =
+    /\b(list|name|examples? of|types? of|kinds? of|what are the|mention|rondora|urutonde|vuga|taja|orodhesha|lister|liste)\b/i.test(
+      `${query} ${searchQuery}`
+    );
+  const requestedCountMatch = `${query} ${searchQuery}`.match(/\b(?:list|name|give|mention|taja|vuga)\s+(\d{1,2})\b/i);
+  const requestedListCount = requestedCountMatch ? Math.min(12, Math.max(1, Number(requestedCountMatch[1]))) : 0;
+
+  const matchesQuestionTopic = (txt: string): boolean => {
+    if (topicCoreWords.length === 0) return true;
+    const low = txt.toLowerCase();
+    const matched = topicCoreWords.filter((w) => low.includes(w)).length;
+    return topicCoreWords.length <= 2
+      ? matched >= topicCoreWords.length
+      : matched >= Math.min(2, topicCoreWords.length);
+  };
+
+  const isSubstantiveSnippet = (h: { snippet: string; engines?: string[]; domain?: string }): boolean => {
+    const s = (h.snippet || '').trim();
+    if (s.length < 65) return false;
+    if (!isNewsOrRecent && h.engines?.includes('google-news')) return false;
+    if (h.domain === 'go.microsoft.com' || /\bPagination\b|\bFORM=PERE\b/i.test(s)) return false;
+    if (/^\s*[^:]{2,40}:\s+.*\([A-Z][a-z]{2},\s+\d{1,2}\s+[A-Z][a-z]{2}\s+\d{4}/.test(s)) return false;
+    return matchesQuestionTopic(s);
+  };
+
+  const substantiveNonWikiHits = nonWikiWebHits.filter(
+    (h) => !isPdfHit(h) && isSubstantiveSnippet(h)
+  );
+  const hasSubstantiveDeepRead = nonWikiDeepReads.some(
+    (d) => d.extract.length >= 120 && matchesQuestionTopic(d.extract)
+  );
+  const hasStrongNonWikiAnswer = hasSubstantiveDeepRead || substantiveNonWikiHits.length >= 1;
+
+  // Consult encyclopedic backup if non-Wikipedia websites only returned news headlines/stubs or when list extraction benefits
   let primaryWiki: WikiHit[] = [];
   let englishWiki: WikiHit[] = [];
-  if (nonWikiWebHits.length < 3) {
-    const wikiPromises: Promise<WikiHit[]>[] = [queryWikipedia(topic, effectiveLang, sentences)];
+  if (!hasStrongNonWikiAnswer || wantsListFormat || nonWikiWebHits.length < 5) {
+    const fallbackEntityTopic = topic
+      .replace(/^(?:districts?|sectors?|provinces?|cities?|towns?|regions?|states?|countries?|capital|population|symptoms?|causes?|benefits?|steps?|types?|examples?)\s+(?:of|in)\s+/i, '')
+      .trim();
+    const wikiQueryTopic =
+      fallbackEntityTopic.length >= 4 && fallbackEntityTopic !== topic
+        ? fallbackEntityTopic
+        : topic;
+    const wikiPromises: Promise<WikiHit[]>[] = [
+      queryWikipedia(wikiQueryTopic, effectiveLang, sentences, wantsListFormat),
+    ];
     if (effectiveLang !== 'en') {
-      wikiPromises.push(queryWikipedia(topic, 'en', sentences));
+      wikiPromises.push(queryWikipedia(wikiQueryTopic, 'en', sentences, wantsListFormat));
+    } else if (wikiQueryTopic !== topic) {
+      wikiPromises.push(queryWikipedia(topic, 'en', sentences, wantsListFormat));
     }
     const wikiSets = await Promise.all(wikiPromises);
     primaryWiki = wikiSets[0] || [];
@@ -1662,7 +1753,40 @@ export async function answerWithMetaAiSelfEngine(params: {
       chosenWiki = englishWiki;
       wikiIsEnglish = true;
     }
+  } else if (englishWiki.length > 0 && (!primaryWiki[0] || englishWiki[0].score > primaryWiki[0].score)) {
+    chosenWiki = englishWiki;
   }
+
+  const extractListAnswerFromText = (sourceText: string): string | null => {
+    if (!wantsListFormat || !sourceText) return null;
+    // 1. Match prose lists like "has seven districts: A, B, C, D, E, F and G." or "includes A, B, and C"
+    const colonOrIncludeMatch = sourceText.match(
+      /(?:districts?|provinces?|sectors?|states?|regions?|cities?|symptoms?|causes?|steps?|examples?|types?|include|consists?\s+of|composed\s+of|are|has\s+\w+\s+\w+)\s*(?::|include|such\s+as)\s*([^\n.]{12,260})/i
+    );
+    if (colonOrIncludeMatch?.[1]) {
+      const rawItems = colonOrIncludeMatch[1]
+        .replace(/\s+and\s+/gi, ', ')
+        .split(/[,;]+/)
+        .map((item) => item.replace(/^(?:the|and|or)\s+/i, '').trim())
+        .filter((item) => item.length >= 2 && item.length <= 60);
+      if (rawItems.length >= 3) {
+        const sliced = requestedListCount > 0 ? rawItems.slice(0, requestedListCount) : rawItems.slice(0, 10);
+        return sliced.map((item, idx) => `${idx + 1}. ${item}`).join('\n');
+      }
+    }
+    // 2. Match bulleted or numbered lines already present
+    const lineItems = sourceText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /^[-*•\d.]+\s+/.test(l))
+      .map((l) => l.replace(/^[-*•\d.)]+\s+/, '').trim())
+      .filter((l) => l.length >= 3);
+    if (lineItems.length >= 2) {
+      const sliced = requestedListCount > 0 ? lineItems.slice(0, requestedListCount) : lineItems.slice(0, 10);
+      return sliced.map((item, idx) => `${idx + 1}. ${item}`).join('\n');
+    }
+    return null;
+  };
 
   const sources: SelfEngineSource[] = [];
   const seenUrls = new Set<string>();
@@ -1674,7 +1798,6 @@ export async function answerWithMetaAiSelfEngine(params: {
 
   const topWiki = chosenWiki[0];
   const topWeb = webHits[0];
-  const topNonWiki = nonWikiWebHits[0];
 
   const analysisHeadings: Record<AppLanguage, string> = {
     en: '**Cross-Website Analysis:**',
@@ -1698,15 +1821,14 @@ export async function answerWithMetaAiSelfEngine(params: {
     return map[targetLang];
   };
 
+  const wikiListReady = topWiki ? extractListAnswerFromText(topWiki.extract) : null;
   const shouldWebLead =
-    nonWikiWebHits.length > 0 ||
-    (Boolean(topWeb) && (isNewsOrRecent || !topWiki || topWiki.score < 55));
+    hasStrongNonWikiAnswer &&
+    !wikiListReady &&
+    (substantiveNonWikiHits.length > 0 || hasSubstantiveDeepRead || (Boolean(topWeb) && isNewsOrRecent));
 
   if (shouldWebLead && webHits.length > 0) {
-    const isPdfHit = (h: { url: string; title: string }) =>
-      /\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(h.url) || /^PDF\b/i.test(h.title.trim());
-    const cleanNonPdfHits = nonWikiWebHits.filter((h) => !isPdfHit(h));
-    const leadPool = cleanNonPdfHits.length > 0 ? cleanNonPdfHits : nonWikiWebHits;
+    const leadPool = substantiveNonWikiHits.length > 0 ? substantiveNonWikiHits : nonWikiWebHits.filter((h) => !isPdfHit(h));
     const leadNewsPool = newsHits.filter((h) => !isPdfHit(h));
     const primaryHit = (isNewsOrRecent
       ? leadNewsPool[0] || leadPool[0] || topWeb
@@ -1715,20 +1837,24 @@ export async function answerWithMetaAiSelfEngine(params: {
 
     const isCleanInsightText = (txt: string): boolean => {
       const s = txt.trim();
-      if (s.length < 35) return false;
+      if (s.length < 40) return false;
       if (/^https?:\/\/\S+$/i.test(s)) return false;
       if (/there are \d+ articles, this page only displays/i.test(s)) return false;
+      if (/this site uses cookies|to learn more about cookies/i.test(s)) return false;
       if (/%PDF-|\/FlateDecode|\bendobj\b|\/Type\/XRef|\uFFFD{2}/i.test(s)) return false;
-      return true;
+      return matchesQuestionTopic(s);
     };
 
     const deepForPrimary = nonWikiDeepReads.find((d) => d.url === primaryHit.url) || multiWeb.deepReads.find((d) => d.url === primaryHit.url);
+    const bestDeepMatch = nonWikiDeepReads.find((d) => isCleanInsightText(d.extract));
     const deepExtract =
       deepForPrimary &&
       deepForPrimary.extract.length > primaryHit.snippet.length &&
       isCleanInsightText(deepForPrimary.extract)
         ? deepForPrimary.extract
-        : null;
+        : bestDeepMatch && bestDeepMatch.extract.length > primaryHit.snippet.length
+          ? bestDeepMatch.extract
+          : null;
 
     // 1) Cross-Website Analysis BEFORE giving the final verified answer
     const leadKeywords = new Set(extractQueryKeywords(deepExtract || primaryHit.snippet));
@@ -1753,7 +1879,7 @@ export async function answerWithMetaAiSelfEngine(params: {
       if (distinctInsights.length >= (lowBandwidth ? 2 : 3)) break;
     }
 
-    for (const h of nonWikiWebHits) {
+    for (const h of substantiveNonWikiHits) {
       if (distinctInsights.length >= (lowBandwidth ? 3 : 4)) break;
       if (seenDomainsForBullets.has(h.domain) || !h.snippet || !isCleanInsightText(h.snippet)) continue;
       const kws = extractQueryKeywords(h.snippet);
@@ -1771,7 +1897,6 @@ export async function answerWithMetaAiSelfEngine(params: {
         addSource(h.title, h.url);
       }
     }
-    // Only add Wikipedia URLs if non-Wikipedia sources were fewer than 11
     if (sources.length < 11) {
       for (const h of webHits) {
         addSource(h.title, h.url);
@@ -1781,8 +1906,22 @@ export async function answerWithMetaAiSelfEngine(params: {
       }
     }
 
+    const baseVerifiedText = deepExtract || primaryHit.snippet;
+    const formattedList = extractListAnswerFromText(baseVerifiedText);
     let analysisBody = distinctInsights.map((i) => `- **${i.domain}:** ${i.text}`).join('\n');
-    let verifiedBody = `**${primaryHit.title}** (${primaryHit.domain})\n${deepExtract || primaryHit.snippet}`;
+    let verifiedBody = formattedList
+      ? `**${primaryHit.title}** (${primaryHit.domain})\n${formattedList}`
+      : `**${primaryHit.title}** (${primaryHit.domain})\n${baseVerifiedText}`;
+
+    if (wantsListFormat && !formattedList && distinctInsights.length >= 2) {
+      const listBullets = [
+        `1. ${primaryHit.snippet}`,
+        ...distinctInsights
+          .map((i, idx) => `${idx + 2}. **${i.domain}:** ${i.text}`)
+          .slice(0, requestedListCount > 1 ? requestedListCount - 1 : 4),
+      ];
+      verifiedBody = `**${primaryHit.title}** (${primaryHit.domain})\n${listBullets.join('\n')}`;
+    }
 
     if (effectiveLang !== 'en') {
       if (analysisBody) {
@@ -1812,8 +1951,11 @@ export async function answerWithMetaAiSelfEngine(params: {
     };
   }
 
-  // Last-resort fallback if open non-Wikipedia websites returned fewer than 3 matches
+  // Verified encyclopedic + multi-website synthesis when open snippets lacked full prose or list items
   if (topWiki && topWiki.score >= 22) {
+    for (const h of substantiveNonWikiHits) {
+      addSource(h.title, h.url);
+    }
     for (const h of nonWikiWebHits) {
       addSource(h.title, h.url);
     }
@@ -1827,6 +1969,7 @@ export async function answerWithMetaAiSelfEngine(params: {
       if (usedBulletDomains.has(dr.domain)) continue;
       addSource(dr.title, dr.url);
       const firstPara = (dr.extract.split('\n\n')[0] || dr.extract).slice(0, 260);
+      if (!matchesQuestionTopic(firstPara)) continue;
       const kws = extractQueryKeywords(firstPara);
       const overlap = kws.filter((k) => wikiKws.has(k)).length / Math.max(1, kws.length);
       if (overlap < 0.78) {
@@ -1837,7 +1980,7 @@ export async function answerWithMetaAiSelfEngine(params: {
     }
 
     if (!lowBandwidth) {
-      for (const h of nonWikiWebHits) {
+      for (const h of substantiveNonWikiHits) {
         if (crossSitePoints.length >= 3) break;
         if (usedBulletDomains.has(h.domain)) continue;
         usedBulletDomains.add(h.domain);
@@ -1846,8 +1989,20 @@ export async function answerWithMetaAiSelfEngine(params: {
       }
     }
 
+    const cleanWikiProse = topWiki.extract
+      .replace(/==+[^=]+==+/g, '\n')
+      .replace(/\(\s*(?:US:\s*,\s*)?(?:UK:\s*[;,]?\s*)?(?:also\s+)?\)/gi, '')
+      .replace(/\(\s*US:\s*,\s*UK:\s*;\s*/gi, '(')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+      .slice(0, 1100);
+    const extractedList = wikiListReady || extractListAnswerFromText(cleanWikiProse);
+
     let analysisBody = crossSitePoints.join('\n');
-    let verifiedBody = `**${topWiki.title}**\n${topWiki.extract}`;
+    let verifiedBody = extractedList
+      ? `**${topWiki.title}**\n${extractedList}`
+      : `**${topWiki.title}**\n${cleanWikiProse}`;
 
     if (effectiveLang !== 'en') {
       if (analysisBody) {

@@ -13,6 +13,7 @@ import {
   Search,
   Lock,
   Gauge,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { AppLanguage } from '../types';
 import { LANGUAGE_OPTIONS, t } from '../utils/i18n';
@@ -30,6 +31,7 @@ import {
   setLowDataModePreference,
 } from '../utils/networkSaver';
 import { MetaAiImageStrip, MetaAiMapCard } from './MetaAiMapCard';
+import { compressMetaAiImageFile, UploadedMetaAiImage } from '../utils/metaAiImageUpload';
 
 export type { MetaAiEntry, MetaAiSource, MetaAiImage, MetaAiMapLocation } from '../utils/metaAiClient';
 
@@ -95,9 +97,12 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [lowDataActive, setLowDataActive] = useState<boolean>(() => isLowBandwidthConnection());
+  const [pendingImage, setPendingImage] = useState<UploadedMetaAiImage | null>(null);
+  const [imageCompressing, setImageCompressing] = useState(false);
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const isStreamingLocallyRef = useRef(false);
 
@@ -107,6 +112,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
     isStreamingLocallyRef.current = false;
     setIsLoading(false);
     setErrorMsg(null);
+    setPendingImage(null);
     setEntries(loadMetaAiHistory(userId));
   }, [userId]);
 
@@ -147,9 +153,23 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
 
   if (!isOpen) return null;
 
+  const handleSelectImageFile = async (file: File) => {
+    setErrorMsg(null);
+    setImageCompressing(true);
+    try {
+      const compressed = await compressMetaAiImageFile(file);
+      setPendingImage(compressed);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not process the selected image.');
+    } finally {
+      setImageCompressing(false);
+    }
+  };
+
   const submitQuestion = async (promptText: string) => {
     const clean = promptText.trim();
-    if (!clean || isLoading) return;
+    const activeImage = pendingImage;
+    if ((!clean && !activeImage) || isLoading) return;
 
     abortControllerRef.current?.abort();
     const controller = new AbortController();
@@ -162,6 +182,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
       role: 'user',
       text: clean,
       language,
+      ...(activeImage ? { userImageUrl: activeImage.dataUrl } : {}),
       timestamp: now,
     };
     const assistantId = `ai-a-${now + 1}`;
@@ -183,6 +204,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
     isStreamingLocallyRef.current = true;
     setEntries(optimisticEntries);
     setQuery('');
+    setPendingImage(null);
     setStatusText(strings.metaAiStreaming);
     setIsLoading(true);
 
@@ -191,6 +213,7 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
       query: clean,
       language,
       history: priorHistory,
+      image: activeImage,
       signal: controller.signal,
       onStatus: (msg) => {
         setStatusText(msg);
@@ -415,9 +438,20 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                       </div>
                     )}
 
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       {isUser ? (
-                        <p className="whitespace-pre-wrap leading-relaxed">{entry.text}</p>
+                        <>
+                          {entry.userImageUrl && (
+                            <img
+                              src={entry.userImageUrl}
+                              alt="Uploaded"
+                              className="max-h-44 rounded-xl object-contain border border-blue-400/30 bg-slate-950/30"
+                            />
+                          )}
+                          {entry.text && (
+                            <p className="whitespace-pre-wrap leading-relaxed">{entry.text}</p>
+                          )}
+                        </>
                       ) : entry.text ? (
                         <div>
                           {renderFormattedText(entry.text)}
@@ -516,13 +550,79 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
             e.preventDefault();
             submitQuestion(query);
           }}
-          className="p-3 border-t border-slate-800 bg-slate-900/80 shrink-0"
+          className="p-3 border-t border-slate-800 bg-slate-900/80 shrink-0 space-y-2"
         >
+          {pendingImage && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-950 border border-cyan-500/40">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src={pendingImage.dataUrl}
+                  alt={pendingImage.fileName}
+                  className="w-10 h-10 rounded-lg object-cover border border-slate-700 shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-slate-200 truncate">{pendingImage.fileName}</p>
+                  <p className="text-[10px] text-cyan-400">Image attached — ask your question or tap Ask</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingImage(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                aria-label="Remove attached image"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) {
+                handleSelectImageFile(file);
+              }
+            }}
+          />
+
           <div className="flex items-end gap-2 bg-slate-950 border border-slate-800 focus-within:border-cyan-500 rounded-xl p-2 transition-colors">
+            <button
+              type="button"
+              disabled={isLoading || imageCompressing}
+              onClick={() => fileInputRef.current?.click()}
+              title="Upload image with question"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-900 transition-colors shrink-0 disabled:opacity-50"
+              aria-label="Upload image"
+            >
+              {imageCompressing ? (
+                <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+              ) : (
+                <ImageIcon className="w-4 h-4" />
+              )}
+            </button>
             <textarea
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onPaste={(e) => {
+                const items = e.clipboardData?.items;
+                if (!items) return;
+                for (let i = 0; i < items.length; i++) {
+                  if (items[i].type.startsWith('image/')) {
+                    const file = items[i].getAsFile();
+                    if (file) {
+                      e.preventDefault();
+                      handleSelectImageFile(file);
+                      break;
+                    }
+                  }
+                }
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
@@ -535,9 +635,9 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
             />
             <button
               type="submit"
-              disabled={!query.trim() || isLoading}
+              disabled={(!query.trim() && !pendingImage) || isLoading || imageCompressing}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
-                query.trim() && !isLoading
+                (query.trim() || pendingImage) && !isLoading && !imageCompressing
                   ? 'bg-gradient-to-r from-cyan-500 via-blue-600 to-purple-600 text-white hover:brightness-110 shadow-md shadow-blue-500/25 active:scale-95'
                   : 'bg-slate-800 text-slate-500 cursor-not-allowed'
               }`}

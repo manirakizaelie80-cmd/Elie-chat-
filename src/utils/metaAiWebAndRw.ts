@@ -95,10 +95,12 @@ function cleanSnippetArtifacts(raw: string): string {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/\[\s*\]/g, '')
+    .replace(/^#{1,6}\s+/gm, '')
     .replace(/\*{4,}/g, ' ')
     .replace(/\*{2}/g, '')
     .replace(/^\s*[*•|]+\s*/g, '')
     .replace(/[….]?\s*Read more\b/gi, '')
+    .replace(/This site uses cookies[\s\S]*$/i, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -441,8 +443,12 @@ function scoreWebResult(query: string, title: string, url: string, snippet: stri
     score += 30;
   }
 
-  if (/\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(url) || /^PDF\b/i.test(title.trim())) {
-    score -= 26;
+  if (
+    /\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(url) ||
+    /^PDF\b/i.test(title.trim()) ||
+    /\b(?:resettlement plan|procurement plan|environmental and social|audit report|financial statements)\b/i.test(title)
+  ) {
+    score -= 30;
   }
 
   if (snippet.length >= 90) score += 12;
@@ -450,15 +456,26 @@ function scoreWebResult(query: string, title: string, url: string, snippet: stri
   return score;
 }
 
+export function cleanSearchTermsForWeb(rawQuery: string): string {
+  return rawQuery
+    .replace(
+      /^(?:please\s+|can you\s+|could you\s+|would you\s+)*(?:list\s+\d*\s*(?:of\s+)?|name\s+\d*\s*(?:of\s+)?|give\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?|list|examples?)\s*(?:of|for)?\s*|show\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?)?\s*(?:of|for)?\s*|explain\s+(?:how|what|why|about)?\s*|tell\s+me\s+(?:about\s+)?|what\s+are\s+the\s+|describe\s+)/i,
+      ''
+    )
+    .replace(/\b(?:using google maps?|on google maps?|from google maps?|with pictures?|and give image|with image)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || rawQuery.trim();
+}
+
 function parseBingMarkdown(txt: string, cleanQuery: string, limit: number, engineTag: string): WebSearchHit[] {
   const matches = Array.from(
-    txt.matchAll(/\d+\.\s+(?:##\s+)?\[([^\]]+)\]\((https?:\/\/[^)]+)\)\s*([^\n]+(?:\n(?!\d+\.\s+)[^\n]+)*)/g)
+    txt.matchAll(/\d+\.\s+(?:##\s+)?\[([^\]]+)\]\((https?:\/\/[^)]+)\)[ \t]*\n*([\s\S]*?)(?=\n\s*\d+\.\s+(?:##\s+)?\[|$)/g)
   ).slice(0, limit);
 
   const hits: WebSearchHit[] = [];
   for (let i = 0; i < matches.length; i++) {
     const m = matches[i];
-    const title = m[1].replace(/\*{2,}/g, ' ').replace(/\s+/g, ' ').trim();
+    let title = m[1].replace(/\*{2,}/g, ' ').replace(/\s+/g, ' ').trim();
     let targetUrl = m[2].trim();
     const uParam = targetUrl.match(/[?&]u=a1([^&]+)/);
     if (uParam) {
@@ -468,10 +485,33 @@ function parseBingMarkdown(txt: string, cleanQuery: string, limit: number, engin
       }
     }
 
-    if (/bing\.com\/(?:ck|aclick|search|th)|^https?:\/\/th\.bing\.com/i.test(targetUrl)) continue;
-    if (/^read more$/i.test(title)) continue;
+    if (
+      /bing\.com\/(?:ck|aclick|search|th|images|videos|maps)|^https?:\/\/th\.bing\.com|go\.microsoft\.com|microsoft\.com\/[^/]+\/privacy/i.test(
+        targetUrl
+      )
+    ) {
+      continue;
+    }
+    if (/^read more$|^images$|^videos$|^maps$|^pagination$/i.test(title)) continue;
 
-    const snippet = cleanSnippetArtifacts(m[3]).slice(0, 420);
+    // Strip inline breadcrumb URLs that Bing Jina sometimes merges into the link anchor
+    if (/^[a-z0-9.-]+\s+https?:\/\//i.test(title)) {
+      const domainOnly = getHostname(targetUrl) || title.split(/\s+/)[0];
+      const slugTitle = targetUrl
+        .split('/')
+        .filter(Boolean)
+        .pop()
+        ?.replace(/[-_]+/g, ' ')
+        .replace(/\.[a-z0-9]+$/i, '')
+        .trim();
+      title = slugTitle && slugTitle.length >= 3
+        ? slugTitle.replace(/\b\w/g, (c) => c.toUpperCase())
+        : domainOnly;
+    }
+
+    const rawBody = (m[3] || '').split(/\n\s*---|\n\s*Related searches|\n\s*\d+\.\s*#{1,4}\s*Pagination/i)[0] || '';
+    if (/\bPagination\b|\bFORM=PERE\b|\bFPIG=/i.test(rawBody)) continue;
+    const snippet = cleanSnippetArtifacts(rawBody).slice(0, 440);
     if (!title || !targetUrl || snippet.length < 22) continue;
 
     hits.push({
@@ -534,75 +574,115 @@ function parseDdgLiteMarkdown(txt: string, cleanQuery: string, limit: number, en
 
 export async function searchBingWebViaJina(query: string, limit = 18): Promise<WebSearchHit[]> {
   const url = `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(query)}&count=20`;
-  const txt = await fetchTextWithTimeout(url, 3800, 'text/plain');
+  const txt = await fetchTextWithTimeout(url, 4200, 'text/plain');
   if (!txt) return [];
   return parseBingMarkdown(txt, query, limit, 'bing');
 }
 
-export async function searchDuckDuckGoWebViaJina(query: string, limit = 18): Promise<WebSearchHit[]> {
-  const url = `https://r.jina.ai/https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}`;
-  const txt = await fetchTextWithTimeout(url, 3800, 'text/plain');
-  if (!txt) return [];
-  return parseDdgLiteMarkdown(txt, query, limit, 'duckduckgo');
+export async function searchDuckDuckGoWebViaJina(_query: string, _limit = 18): Promise<WebSearchHit[]> {
+  // lite.duckduckgo.com via r.jina.ai returns HTTP 403 AbuseAlleviationError; rely on Bing + direct JSON APIs instead
+  return [];
+}
+
+async function searchWorldBankApi(query: string): Promise<WebSearchHit[]> {
+  const url = `https://search.worldbank.org/api/v2/wds?format=json&qterm=${encodeURIComponent(query)}&rows=5`;
+  const raw = await fetchTextWithTimeout(url, 3200, 'application/json');
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    const docsObj = parsed?.documents;
+    if (!docsObj || typeof docsObj !== 'object') return [];
+    const hits: WebSearchHit[] = [];
+    for (const [key, doc] of Object.entries<any>(docsObj)) {
+      if (key === 'facets' || !doc || typeof doc !== 'object') continue;
+      const title = cleanSnippetArtifacts(String(doc.display_title || doc.title || 'World Bank Document'));
+      const docUrl = String(doc.url || '');
+      const snippet = cleanSnippetArtifacts(
+        String(doc.abstracts?.['cdata!'] || doc.docty || doc.majtheme || title)
+      ).slice(0, 380);
+      if (!docUrl || !title || snippet.length < 20) continue;
+      hits.push({
+        title,
+        url: docUrl,
+        snippet,
+        domain: 'documents.worldbank.org',
+        score: scoreWebResult(query, title, docUrl, snippet, hits.length),
+        engines: ['worldbank-api'],
+      });
+    }
+    return hits;
+  } catch {
+    return [];
+  }
+}
+
+async function searchEuropePmcApi(query: string): Promise<WebSearchHit[]> {
+  const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(query)}&format=json&resultType=core&pageSize=4`;
+  const raw = await fetchTextWithTimeout(url, 3400, 'application/json');
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    const rows = Array.isArray(parsed?.resultList?.result) ? parsed.resultList.result : [];
+    const hits: WebSearchHit[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const title = cleanSnippetArtifacts(String(r?.title || ''));
+      const abs = cleanSnippetArtifacts(String(r?.abstractText || ''));
+      const docUrl = r?.pmcid
+        ? `https://europepmc.org/article/PMC/${r.pmcid}`
+        : r?.pmid
+          ? `https://europepmc.org/article/MED/${r.pmid}`
+          : '';
+      if (!title || !docUrl || abs.length < 40) continue;
+      hits.push({
+        title,
+        url: docUrl,
+        snippet: abs.slice(0, 420),
+        domain: 'europepmc.org',
+        score: scoreWebResult(query, title, docUrl, abs, i) + 12,
+        engines: ['europepmc-api'],
+      });
+    }
+    return hits;
+  } catch {
+    return [];
+  }
 }
 
 /**
  * Targeted parallel query checking primary global, Rwandan & agricultural non-Wikipedia authorities
- * (gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, fao.org, plantvillage, cabi, rhs, rab.gov.rw).
+ * (gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, fao.org, plantvillage, cabi, rhs, rab.gov.rw, Europe PMC).
  */
 export async function searchTrustedAuthorityWebsites(query: string): Promise<WebSearchHit[]> {
   const cleanKeywords = extractQueryKeywords(query);
   if (cleanKeywords.length === 0) return [];
 
-  const isAgri = isPlantOrAgricultureQuery(query);
-  const coreFilter =
-    '(site:gov.rw OR site:bbc.com OR site:igihe.com OR site:worldbank.org OR site:ur.ac.rw OR site:reuters.com OR site:un.org OR site:britannica.com)';
-  const agriFilter =
-    '(site:fao.org OR site:cabi.org OR site:plantvillage.psu.edu OR site:rhs.org.uk OR site:rab.gov.rw OR site:minagri.gov.rw OR site:kew.org OR site:ipm.ucanr.edu OR site:extension.umn.edu OR site:gardeningknowhow.com)';
-
-  const scopedCore = `${coreFilter} ${query}`;
-  const scopedAgri = `${agriFilter} ${query}`;
-
-  const fetches: Array<Promise<string | null>> = [
-    fetchTextWithTimeout(
-      `https://r.jina.ai/https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(scopedCore)}`,
-      3800,
-      'text/plain'
-    ),
-    fetchTextWithTimeout(
-      `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(scopedCore)}&count=15`,
-      3800,
-      'text/plain'
-    ),
-  ];
-
-  if (isAgri) {
-    fetches.push(
-      fetchTextWithTimeout(
-        `https://r.jina.ai/https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(scopedAgri)}`,
-        3800,
-        'text/plain'
-      ),
-      fetchTextWithTimeout(
-        `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(scopedAgri)}&count=15`,
-        3800,
-        'text/plain'
-      )
+  const isAgriOrScience =
+    isPlantOrAgricultureQuery(query) ||
+    /\b(photosynthesis|chlorophyll|biology|cell|respiration|disease|virus|bacteria|infection|medicine|treatment|climate|soil|ecology|genetics|nutrition)\b/i.test(
+      query
     );
-  }
 
-  const [ddgTxt, bingTxt, agriDdgTxt, agriBingTxt] = await Promise.all(fetches);
+  const siteFilter = isAgriOrScience
+    ? '(site:fao.org OR site:cabi.org OR site:plantvillage.psu.edu OR site:rhs.org.uk OR site:rab.gov.rw OR site:minagri.gov.rw OR site:britannica.com OR site:ur.ac.rw)'
+    : '(site:gov.rw OR site:bbc.com OR site:igihe.com OR site:worldbank.org OR site:ur.ac.rw OR site:reuters.com OR site:un.org OR site:britannica.com)';
 
-  const ddgHits = ddgTxt ? parseDdgLiteMarkdown(ddgTxt, query, 14, 'authority-ddg') : [];
-  const bingHits = bingTxt ? parseBingMarkdown(bingTxt, query, 14, 'authority-bing') : [];
-  const agriDdgHits = agriDdgTxt ? parseDdgLiteMarkdown(agriDdgTxt, query, 14, 'agri-ddg') : [];
-  const agriBingHits = agriBingTxt ? parseBingMarkdown(agriBingTxt, query, 14, 'agri-bing') : [];
+  const [bingAuthTxt, wbHits, epmcHits] = await Promise.all([
+    fetchTextWithTimeout(
+      `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(`${siteFilter} ${query}`)}&count=15`,
+      4200,
+      'text/plain'
+    ),
+    searchWorldBankApi(query),
+    isAgriOrScience ? searchEuropePmcApi(query) : Promise.resolve([]),
+  ]);
 
-  // Keep only results with genuine keyword overlap so off-topic pages from those sites aren't included
-  return [...agriDdgHits, ...agriBingHits, ...ddgHits, ...bingHits].filter((h) => {
+  const bingAuthHits = bingAuthTxt ? parseBingMarkdown(bingAuthTxt, query, 14, 'authority-bing') : [];
+
+  return [...epmcHits, ...wbHits, ...bingAuthHits].filter((h) => {
     const low = `${h.title} ${h.snippet}`.toLowerCase();
     const matched = cleanKeywords.filter((w) => low.includes(w)).length;
-    return matched >= Math.min(2, cleanKeywords.length) || h.score >= 50;
+    return matched >= Math.min(2, cleanKeywords.length) || h.score >= 46;
   });
 }
 
@@ -697,34 +777,21 @@ export async function readWebsiteExtract(
     return replacementCount >= 3;
   };
 
-  const raw = await fetchTextWithTimeout(`https://r.jina.ai/${targetUrl}`, timeoutMs, 'text/plain');
+  // Try direct HTML fetch first to preserve r.jina.ai quota and speed up reading; fallback to r.jina.ai if needed
   let title = '';
   let body = '';
 
-  if (
-    raw &&
-    raw.length >= 120 &&
-    !isBinaryOrPdfGarbage(raw) &&
-    !/Just a moment|Access Denied|403 Forbidden/i.test(raw.slice(0, 300))
-  ) {
-    const titleMatch = raw.match(/^Title:\s*(.+)$/m);
-    title = (titleMatch?.[1] || getHostname(targetUrl) || targetUrl).trim();
-    const markerIdx = raw.indexOf('Markdown Content:');
-    body = (markerIdx >= 0 ? raw.slice(markerIdx + 17) : raw)
-      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-      .replace(/\[\s*\]\([^)]*?"([^"]+)"\s*\)/g, '$1')
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/^#{1,6}\s+/gm, '')
-      .replace(/\*{2,}/g, ' ');
-  } else {
-    const html = await fetchTextWithTimeout(targetUrl, Math.min(timeoutMs, 3200), 'text/html');
-    if (!html || html.length < 200 || isBinaryOrPdfGarbage(html)) return null;
+  const html = await fetchTextWithTimeout(targetUrl, Math.min(timeoutMs, 2600), 'text/html');
+  if (html && html.length >= 250 && !isBinaryOrPdfGarbage(html) && !/enable javascript|cf-browser-verification/i.test(html.slice(0, 1500))) {
     const tMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     title = decodeXmlEntities(tMatch?.[1] || getHostname(targetUrl) || targetUrl);
     body = html
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+      .replace(/<header[\s\S]*?<\/header>/gi, ' ')
+      .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
       .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, '\n')
       .replace(/<[^>]+>/g, ' ')
       .replace(/&amp;/g, '&')
@@ -733,7 +800,27 @@ export async function readWebsiteExtract(
       .replace(/&#39;|&apos;/g, "'");
   }
 
-  if (isBinaryOrPdfGarbage(body)) return null;
+  if (!body || body.replace(/\s+/g, ' ').trim().length < 240) {
+    const raw = await fetchTextWithTimeout(`https://r.jina.ai/${targetUrl}`, timeoutMs, 'text/plain');
+    if (
+      raw &&
+      raw.length >= 120 &&
+      !isBinaryOrPdfGarbage(raw) &&
+      !/Just a moment|Access Denied|403 Forbidden|AbuseAlleviationError/i.test(raw.slice(0, 350))
+    ) {
+      const titleMatch = raw.match(/^Title:\s*(.+)$/m);
+      title = (titleMatch?.[1] || getHostname(targetUrl) || targetUrl).trim();
+      const markerIdx = raw.indexOf('Markdown Content:');
+      body = (markerIdx >= 0 ? raw.slice(markerIdx + 17) : raw)
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+        .replace(/\[\s*\]\([^)]*?"([^"]+)"\s*\)/g, '$1')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/^#{1,6}\s+/gm, '')
+        .replace(/\*{2,}/g, ' ');
+    }
+  }
+
+  if (!body || isBinaryOrPdfGarbage(body)) return null;
 
   const queryTerms = extractQueryKeywords(focusQuery);
 
@@ -745,6 +832,9 @@ export async function readWebsiteExtract(
         p.length >= 60 &&
         !isBinaryOrPdfGarbage(p) &&
         !/^(cookie|privacy|subscribe|sign in|log in|menu|skip to|copyright|all rights reserved|access denied|enable javascript|advertisement|stock market)/i.test(
+          p
+        ) &&
+        !/\b(this site uses cookies|to learn more about cookies|accept all cookies|continue to navigate this website)\b/i.test(
           p
         ) &&
         !/^(?:[A-Z][a-z]+){3,}/.test(p)
@@ -761,19 +851,25 @@ export async function readWebsiteExtract(
     })
     .sort((a, b) => b.score - a.score);
 
-  const selectedText = ranked
+  const joinedText = ranked
     .slice(0, maxSentences)
     .map((x) => x.p)
-    .join('\n\n')
-    .slice(0, 1200);
+    .join('\n\n');
+  let selectedText = joinedText.slice(0, 1200);
+  if (joinedText.length > 1200) {
+    const lastSpace = selectedText.lastIndexOf(' ');
+    if (lastSpace > 800) {
+      selectedText = `${selectedText.slice(0, lastSpace).replace(/[,;:\s]+$/, '')}...`;
+    }
+  }
 
   if (!selectedText.trim()) return null;
   return { title, extract: selectedText, url: targetUrl };
 }
 
 /**
- * Searches and cross-verifies answers across >10 distinct websites (Bing, DuckDuckGo Lite, Trusted Authorities
- * including gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, Google News RSS, and Wikipedia),
+ * Searches and cross-verifies answers across >10 distinct websites (Bing Web Search, Trusted Authorities
+ * including gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, Europe PMC, Google News RSS, and Wikipedia),
  * prioritizes domain diversity (11–15 distinct websites), and deeply reads up to 3 top authoritative pages.
  */
 export async function verifyAcrossMultipleWebsites(
@@ -785,19 +881,25 @@ export async function verifyAcrossMultipleWebsites(
   }
 ): Promise<MultiWebsiteVerificationResult> {
   const { lowBandwidth = false, includeNews = true, deepReadPages = true } = options || {};
+  const cleanedQuery = cleanSearchTermsForWeb(searchQuery);
+  const isNewsQuery = /\b(news|latest|today|recent|update|breaking|amakuru|habari|actualit)\b/i.test(searchQuery);
 
-  const [bingRes, ddgRes, authRes, newsRes] = await Promise.allSettled([
-    searchBingWebViaJina(`${searchQuery} -site:wikipedia.org`, 20),
-    searchDuckDuckGoWebViaJina(`${searchQuery} -site:wikipedia.org`, 20),
-    searchTrustedAuthorityWebsites(searchQuery),
-    includeNews ? searchGoogleNewsRss(searchQuery, 10) : Promise.resolve([]),
+  const [bingRes, authRes, newsRes] = await Promise.allSettled([
+    searchBingWebViaJina(`${cleanedQuery} -site:wikipedia.org`, 20),
+    searchTrustedAuthorityWebsites(cleanedQuery),
+    includeNews ? searchGoogleNewsRss(cleanedQuery, 10) : Promise.resolve([]),
   ]);
 
   const rawPool: WebSearchHit[] = [
     ...(bingRes.status === 'fulfilled' ? bingRes.value : []),
-    ...(ddgRes.status === 'fulfilled' ? ddgRes.value : []),
     ...(authRes.status === 'fulfilled' ? authRes.value : []),
-    ...(newsRes.status === 'fulfilled' ? newsRes.value : []),
+    ...(newsRes.status === 'fulfilled'
+      ? newsRes.value.map((h) => ({
+          ...h,
+          // Keep Google News headlines below full web articles unless the user explicitly asked for news
+          score: isNewsQuery ? h.score + 10 : h.score - 28,
+        }))
+      : []),
   ];
 
   // Merge duplicate canonical URLs and award consensus bonus when corroborated by multiple search providers
@@ -846,7 +948,6 @@ export async function verifyAcrossMultipleWebsites(
   const usedRootDomains = new Set<string>();
   const usedHosts = new Set<string>();
   const usedUrls = new Set<string>();
-  const isNewsQuery = /\b(news|latest|today|recent|update|breaking|amakuru|habari|actualit)\b/i.test(searchQuery);
   let googleNewsCount = 0;
 
   for (const hit of nonWikiRanked) {

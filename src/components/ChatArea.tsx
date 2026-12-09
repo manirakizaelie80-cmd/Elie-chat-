@@ -56,6 +56,7 @@ import {
   streamMetaAiQuestion,
 } from '../utils/metaAiClient';
 import { MetaAiImageStrip, MetaAiMapCard } from './MetaAiMapCard';
+import { compressMetaAiImageFile, UploadedMetaAiImage } from '../utils/metaAiImageUpload';
 
 function renderMetaAiFormattedText(text: string): React.ReactNode {
   const lines = text.split('\n');
@@ -219,6 +220,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [metaAiLoading, setMetaAiLoading] = useState(false);
   const [metaAiError, setMetaAiError] = useState<string | null>(null);
   const [metaCopiedId, setMetaCopiedId] = useState<string | null>(null);
+  const [metaPendingImage, setMetaPendingImage] = useState<UploadedMetaAiImage | null>(null);
+  const [metaImageCompressing, setMetaImageCompressing] = useState(false);
+  const metaImageInputRef = useRef<HTMLInputElement | null>(null);
   const metaAbortRef = useRef<AbortController | null>(null);
   const metaStreamingLocallyRef = useRef(false);
 
@@ -244,6 +248,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     metaStreamingLocallyRef.current = false;
     setMetaAiLoading(false);
     setMetaAiError(null);
+    setMetaPendingImage(null);
     setMetaAiEntries(loadMetaAiHistory(currentUser.id));
     setInlineMetaQuery(null);
     setInlineMetaAnswer('');
@@ -537,17 +542,37 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
+  const handleMetaSelectImageFile = async (file: File) => {
+    setMetaAiError(null);
+    setMetaImageCompressing(true);
+    try {
+      const compressed = await compressMetaAiImageFile(file);
+      setMetaPendingImage(compressed);
+    } catch (err: any) {
+      setMetaAiError(err?.message || 'Could not process the selected image.');
+    } finally {
+      setMetaImageCompressing(false);
+    }
+  };
+
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingOver(false);
     if (e.dataTransfer?.files?.length) {
-      addFilesToQueue(Array.from(e.dataTransfer.files));
+      const droppedFiles = Array.from(e.dataTransfer.files);
+      if (isMetaAiChat) {
+        const imgFile = droppedFiles.find((f) => f.type.startsWith('image/'));
+        if (imgFile) handleMetaSelectImageFile(imgFile);
+        return;
+      }
+      addFilesToQueue(droppedFiles);
     }
   };
 
   const submitMetaAiChatQuestion = async (promptText: string) => {
     const clean = promptText.trim();
-    if (!clean || metaAiLoading) return;
+    const activeImage = metaPendingImage;
+    if ((!clean && !activeImage) || metaAiLoading) return;
 
     metaAbortRef.current?.abort();
     const controller = new AbortController();
@@ -560,6 +585,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       role: 'user',
       text: clean,
       language,
+      ...(activeImage ? { userImageUrl: activeImage.dataUrl } : {}),
       timestamp: now,
     };
     const assistantId = `ai-a-${now + 1}`;
@@ -580,6 +606,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     metaStreamingLocallyRef.current = true;
     setMetaAiEntries((prev) => [...prev, userEntry, streamingEntry]);
     setInputText('');
+    setMetaPendingImage(null);
     setMetaAiStatus(strings.metaAiStreaming);
     setMetaAiLoading(true);
 
@@ -588,6 +615,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       query: clean,
       language,
       history: priorHistory,
+      image: activeImage,
       signal: controller.signal,
       onStatus: (msg) => {
         setMetaAiStatus(msg);
@@ -688,7 +716,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   // Instant Send: Dispatches messages optimistically in microseconds (< 0.1ms)
   const handleSend = () => {
     if (isMetaAiChat) {
-      if (inputText.trim()) {
+      if (inputText.trim() || metaPendingImage) {
         submitMetaAiChatQuestion(inputText);
       }
       return;
@@ -1371,7 +1399,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         }`}
                       >
                         {isUser ? (
-                          <p className="whitespace-pre-wrap leading-relaxed">{entry.text}</p>
+                          <div className="space-y-1.5">
+                            {entry.userImageUrl && (
+                              <img
+                                src={entry.userImageUrl}
+                                alt="Uploaded"
+                                className="max-h-48 rounded-xl object-contain border border-blue-400/30 bg-slate-950/30"
+                              />
+                            )}
+                            {entry.text && (
+                              <p className="whitespace-pre-wrap leading-relaxed">{entry.text}</p>
+                            )}
+                          </div>
                         ) : entry.text ? (
                           <div>
                             {renderMetaAiFormattedText(entry.text)}
@@ -2043,15 +2082,81 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
       {/* Dedicated Meta AI Composer OR Regular Room/DM Composer */}
       {isMetaAiChat ? (
-        <div className="p-2.5 md:p-3 border-t border-slate-800 bg-slate-900/80">
+        <div className="p-2.5 md:p-3 border-t border-slate-800 bg-slate-900/80 space-y-2">
+          {metaPendingImage && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-slate-950 border border-cyan-500/40">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src={metaPendingImage.dataUrl}
+                  alt={metaPendingImage.fileName}
+                  className="w-10 h-10 rounded-lg object-cover border border-slate-700 shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-medium text-slate-200 truncate">{metaPendingImage.fileName}</p>
+                  <p className="text-[10px] text-cyan-400">Image attached — ask your question or tap Ask</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMetaPendingImage(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+                aria-label="Remove attached image"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          <input
+            ref={metaImageInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) {
+                handleMetaSelectImageFile(file);
+              }
+            }}
+          />
+
           <div className="flex items-end gap-2 bg-slate-950 border border-slate-800 focus-within:border-cyan-500 rounded-xl p-2 transition-colors">
             <div className="p-1.5 text-cyan-400 shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
+            <button
+              type="button"
+              disabled={metaAiLoading || metaImageCompressing}
+              onClick={() => metaImageInputRef.current?.click()}
+              title="Upload image with question"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-900 transition-colors shrink-0 disabled:opacity-50"
+              aria-label="Upload image"
+            >
+              {metaImageCompressing ? (
+                <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+              ) : (
+                <ImageIcon className="w-4 h-4" />
+              )}
+            </button>
             <textarea
               ref={composerInputRef}
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
+              onPaste={(e) => {
+                const items = e.clipboardData?.items;
+                if (!items) return;
+                for (let i = 0; i < items.length; i++) {
+                  if (items[i].type.startsWith('image/')) {
+                    const file = items[i].getAsFile();
+                    if (file) {
+                      e.preventDefault();
+                      handleMetaSelectImageFile(file);
+                      break;
+                    }
+                  }
+                }
+              }}
               onKeyDown={handleKeyDown}
               placeholder={strings.metaAiPlaceholder}
               rows={1}
@@ -2060,9 +2165,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <button
               type="button"
               onClick={handleSend}
-              disabled={!inputText.trim() || metaAiLoading}
+              disabled={(!inputText.trim() && !metaPendingImage) || metaAiLoading || metaImageCompressing}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
-                inputText.trim() && !metaAiLoading
+                (inputText.trim() || metaPendingImage) && !metaAiLoading && !metaImageCompressing
                   ? 'bg-gradient-to-r from-cyan-500 via-blue-600 to-purple-600 text-white hover:brightness-110 shadow-md shadow-blue-500/25 active:scale-95'
                   : 'bg-slate-800 text-slate-500 cursor-not-allowed'
               }`}

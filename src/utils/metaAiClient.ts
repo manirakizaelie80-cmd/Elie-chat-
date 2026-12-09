@@ -3,9 +3,11 @@ import { isLowBandwidthConnection } from './networkSaver';
 import { answerWithMetaAiSelfEngine, isVolatileLiveQuery } from './metaAiSelfEngine';
 import { MIN_META_AI_VERIFY_MS, sleepWithAbort } from './metaAiWebAndRw';
 import type { MetaAiImage, MetaAiMapLocation } from './metaAiMediaAndMaps';
+import type { UploadedMetaAiImage } from './metaAiImageUpload';
 
 export { isLowBandwidthConnection } from './networkSaver';
 export type { MetaAiImage, MetaAiMapLocation } from './metaAiMediaAndMaps';
+export type { UploadedMetaAiImage } from './metaAiImageUpload';
 
 export const META_AI_ROOM_ID = 'meta-ai-assistant';
 export const META_AI_SYNC_EVENT = 'elie-meta-ai-updated';
@@ -36,6 +38,7 @@ export interface MetaAiEntry {
   role: 'user' | 'assistant';
   text: string;
   language: AppLanguage;
+  userImageUrl?: string;
   sources?: MetaAiSource[];
   images?: MetaAiImage[];
   mapData?: MetaAiMapLocation | null;
@@ -206,15 +209,21 @@ export function loadMetaAiHistory(userId: string): MetaAiEntry[] {
 
 export function saveMetaAiHistory(entries: MetaAiEntry[], userId: string): void {
   if (typeof window === 'undefined' || !userId?.trim()) return;
+  const clean = entries
+    .filter((item) => !item.isStreaming || item.text.trim().length > 0 || Boolean(item.userImageUrl))
+    .slice(-40)
+    .map((item) => ({ ...item, isStreaming: false }));
   try {
-    const clean = entries
-      .filter((item) => !item.isStreaming || item.text.trim().length > 0)
-      .slice(-40)
-      .map((item) => ({ ...item, isStreaming: false }));
     localStorage.setItem(getUserHistoryStorageKey(userId), JSON.stringify(clean));
     window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT, { detail: { userId: userId.trim() } }));
   } catch {
-    // ignore storage quota errors
+    try {
+      const compactClean = clean.map(({ userImageUrl: _dropped, ...rest }) => rest);
+      localStorage.setItem(getUserHistoryStorageKey(userId), JSON.stringify(compactClean));
+      window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT, { detail: { userId: userId.trim() } }));
+    } catch {
+      // ignore storage quota errors
+    }
   }
 }
 
@@ -240,6 +249,7 @@ export interface StreamMetaAiOptions {
   query: string;
   language: AppLanguage;
   history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+  image?: UploadedMetaAiImage | null;
   signal?: AbortSignal;
   onStatus?: (statusText: string) => void;
   onChunk: (deltaText: string, accumulatedText: string) => void;
@@ -251,12 +261,14 @@ async function fetchCompactMetaAi({
   query,
   language,
   history,
+  image,
   lowBandwidth,
   signal,
 }: {
   query: string;
   language: AppLanguage;
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  image?: UploadedMetaAiImage | null;
   lowBandwidth: boolean;
   signal?: AbortSignal;
 }): Promise<{
@@ -274,7 +286,7 @@ async function fetchCompactMetaAi({
     }
 
     const reqController = new AbortController();
-    const timeoutId = setTimeout(() => reqController.abort(new Error('REQUEST_TIMEOUT')), 18000);
+    const timeoutId = setTimeout(() => reqController.abort(new Error('REQUEST_TIMEOUT')), 22000);
     const onParentAbort = () => reqController.abort(signal?.reason);
     signal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -288,6 +300,15 @@ async function fetchCompactMetaAi({
           language,
           lowBandwidth,
           history,
+          ...(image?.base64
+            ? {
+                image: {
+                  base64: image.base64,
+                  mimeType: image.mimeType,
+                  fileName: image.fileName,
+                },
+              }
+            : {}),
         }),
       });
 
@@ -334,6 +355,7 @@ export async function streamMetaAiQuestion({
   query,
   language,
   history = [],
+  image,
   signal,
   onStatus,
   onChunk,
@@ -341,9 +363,10 @@ export async function streamMetaAiQuestion({
   onError,
 }: StreamMetaAiOptions): Promise<void> {
   const cleanQuery = query.trim();
+  const hasImage = Boolean(image && image.base64);
   const safeUserId = (userId || '').trim();
-  if (!cleanQuery) {
-    onError('Please enter a question or topic.');
+  if (!cleanQuery && !hasImage) {
+    onError('Please enter a question or attach an image.');
     return;
   }
 
@@ -352,10 +375,18 @@ export async function streamMetaAiQuestion({
     const remaining = MIN_META_AI_VERIFY_MS - (Date.now() - startedAt);
     if (remaining > 0 && !signal?.aborted) {
       const verifyStatus: Record<AppLanguage, string> = {
-        en: 'Analyzing & verifying facts across 10+ websites & Google...',
-        rw: 'Ndasuzuma kandi nsesengura ukuri ku mbuga zirenga 10 na Google...',
-        sw: 'Ninachambua na kuhakiki taarifa kutoka tovuti zaidi ya 10 na Google...',
-        fr: 'Analyse et vérification des faits sur plus de 10 sites web et Google...',
+        en: hasImage
+          ? 'Inspecting uploaded image & verifying facts...'
+          : 'Analyzing & verifying facts across 10+ websites & Google...',
+        rw: hasImage
+          ? 'Ndasuzuma ifoto wohereje n’ukuri kw’ibisubizo...'
+          : 'Ndasuzuma kandi nsesengura ukuri ku mbuga zirenga 10 na Google...',
+        sw: hasImage
+          ? 'Ninakagua picha iliyopakiwa na kuhakiki taarifa...'
+          : 'Ninachambua na kuhakiki taarifa kutoka tovuti zaidi ya 10 na Google...',
+        fr: hasImage
+          ? 'Analyse de l’image téléchargée et vérification des faits...'
+          : 'Analyse et vérification des faits sur plus de 10 sites web et Google...',
       };
       onStatus?.(verifyStatus[language] || verifyStatus.en);
       await sleepWithAbort(remaining, () => Boolean(signal?.aborted));
@@ -363,10 +394,18 @@ export async function streamMetaAiQuestion({
   };
 
   const startStatus: Record<AppLanguage, string> = {
-    en: 'Searching Google & 10+ websites...',
-    rw: 'Ndashakisha kuri Google n’imbuga zirenga 10...',
-    sw: 'Ninatafuta kwenye Google na tovuti zaidi ya 10...',
-    fr: 'Recherche sur Google et plus de 10 sites web...',
+    en: hasImage
+      ? 'Inspecting uploaded image & searching trusted sources...'
+      : 'Searching Google & 10+ websites...',
+    rw: hasImage
+      ? 'Ndasuzuma ifoto yawe n’imbuga zizewe...'
+      : 'Ndashakisha kuri Google n’imbuga zirenga 10...',
+    sw: hasImage
+      ? 'Ninachambua picha uliyopakia na vyanzo vinavyoaminika...'
+      : 'Ninatafuta kwenye Google na tovuti zaidi ya 10...',
+    fr: hasImage
+      ? 'Analyse de votre image et recherche sur des sources fiables...'
+      : 'Recherche sur Google et plus de 10 sites web...',
   };
   onStatus?.(startStatus[language] || startStatus.en);
 
@@ -378,7 +417,7 @@ export async function streamMetaAiQuestion({
       text: item.text.slice(0, lowBandwidth ? 300 : 600),
     }));
 
-  const canUseCache = Boolean(safeUserId) && !isVolatileLiveQuery(cleanQuery);
+  const canUseCache = Boolean(safeUserId) && !hasImage && !isVolatileLiveQuery(cleanQuery);
   const cacheKey = canUseCache ? buildClientCacheKey(safeUserId, language, cleanQuery, compactHistory) : '';
   const emptyHistoryKey = canUseCache ? buildClientCacheKey(safeUserId, language, cleanQuery, []) : '';
   const cached = canUseCache
@@ -407,6 +446,7 @@ export async function streamMetaAiQuestion({
         query: cleanQuery,
         language,
         history: compactHistory,
+        image,
         lowBandwidth: true,
         signal,
       });
@@ -415,8 +455,16 @@ export async function streamMetaAiQuestion({
       if (signal?.aborted) return;
       onChunk(answer, answer);
       onDone(answer, sources, { images, mapData });
-    } catch {
+    } catch (compactErr: any) {
       if (signal?.aborted) return;
+      if (!cleanQuery && hasImage) {
+        onError(
+          isNetworkFailure(compactErr)
+            ? formatFriendlyNetworkError()
+            : compactErr?.message || 'Could not analyze the uploaded image right now.'
+        );
+        return;
+      }
       // Seamless browser-side self-answering engine fallback (works without API key or backend)
       try {
         const selfRes = await answerWithMetaAiSelfEngine({
@@ -448,7 +496,7 @@ export async function streamMetaAiQuestion({
   const streamController = new AbortController();
   let firstChunkTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
     streamController.abort(new Error('STREAM_CONNECT_TIMEOUT'));
-  }, 20000);
+  }, hasImage ? 25000 : 20000);
   const onParentAbort = () => streamController.abort(signal?.reason);
   signal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -466,6 +514,15 @@ export async function streamMetaAiQuestion({
         language,
         lowBandwidth: false,
         history: compactHistory,
+        ...(hasImage && image
+          ? {
+              image: {
+                base64: image.base64,
+                mimeType: image.mimeType,
+                fileName: image.fileName,
+              },
+            }
+          : {}),
       }),
     });
 
@@ -593,6 +650,7 @@ export async function streamMetaAiQuestion({
         query: cleanQuery,
         language,
         history: compactHistory.slice(-2),
+        image,
         lowBandwidth: isLowBandwidthConnection(),
         signal,
       });
@@ -601,8 +659,16 @@ export async function streamMetaAiQuestion({
       if (signal?.aborted) return;
       onChunk(answer, answer);
       onDone(answer, sources, { images, mapData });
-    } catch {
+    } catch (compactErr: any) {
       if (signal?.aborted) return;
+      if (!cleanQuery && hasImage) {
+        onError(
+          isNetworkFailure(compactErr)
+            ? formatFriendlyNetworkError()
+            : compactErr?.message || 'Could not analyze the uploaded image right now.'
+        );
+        return;
+      }
       try {
         const selfRes = await answerWithMetaAiSelfEngine({
           query: cleanQuery,

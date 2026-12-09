@@ -20,7 +20,7 @@ export interface MetaAiMapLocation {
 }
 
 export function wantsExplicitPictures(query: string): boolean {
-  return /\b(picture|pictures|photo|photos|image|images|show me|look like|looks like|ifoto|amafoto|nyereka ifoto|nyereka amafoto|picha|photo de|images de)\b/i.test(
+  return /\b(picture|pictures|photo|photos|image|images|pic|pics|give(?:\s+me)?\s+(?:an?\s+)?(?:image|picture|photo)|send(?:\s+me)?\s+(?:an?\s+)?(?:image|picture|photo)|show\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo)?|look\s+like|looks\s+like|ifoto|amafoto|nyereka\s+(?:ifoto|amafoto|ishusho|amashusho)|mpa\s+(?:ifoto|amafoto|ishusho)|ishusho|amashusho|picha|photo\s+de|images?\s+de|montre)\b/i.test(
     query
   );
 }
@@ -49,7 +49,7 @@ export function shouldFetchPicturesForQuery(query: string, lowBandwidth = false)
 function cleanMediaSearchSubject(rawQuery: string): string {
   return rawQuery
     .replace(
-      /\b(show me|show|find|give me|pictures? of|photos? of|images? of|ifoto y'?|amafoto y'?|nyereka|kuri google maps?|on google maps?|google maps?|map of|where is|location of|directions? to|how to grow|how to treat|how to control|symptoms of|treatment for|treatment and|pest control|pests|care for|and how|ni gute bahinga|ni gute|kandi bakirinda|please)\b/gi,
+      /\b(show me|show|find|give me|give|send me|send|please provide|with|pictures? of|photos? of|images? of|pics? of|picture|photo|image|ifoto y'?|amafoto y'?|ishusho y'?|nyereka|mpa|kuri google maps?|on google maps?|using google maps?|google maps?|map of|where is|location of|directions? to|explain|list|how to grow|how to treat|how to control|symptoms of|treatment for|treatment and|pest control|pests|care for|and how|ni gute bahinga|ni gute|kandi bakirinda|please)\b/gi,
       ' '
     )
     .replace(/[?!.,]+/g, ' ')
@@ -325,11 +325,19 @@ export async function gatherPicturesAndMapContext(
 
   const subject = cleanMediaSearchSubject(query) || query.trim();
   const isAgri = isPlantOrAgricultureQuery(query);
+  const looksLikePlacePictureQuery =
+    wantsExplicitPictures(query) &&
+    !isAgri &&
+    /\b(in\s+[a-z]+|rwanda|kigali|nyagatare|tabagwe|province|district|sector|city|town|village|country|university|college|campus|school|hospital|hotel|park|lake|river|mountain|building|stadium|airport|museum|market|caff|ur)\b/i.test(
+      query
+    );
 
   const [placesRes, osmPlace, inatImgs, openverseImgs, commonsImgs] = await Promise.all([
-    needMap || wantsExplicitPictures(query) ? searchGoogleMapsPlaceServer(subject) : Promise.resolve({ mapData: null, placePhotos: [] }),
+    needMap || looksLikePlacePictureQuery
+      ? searchGoogleMapsPlaceServer(subject)
+      : Promise.resolve({ mapData: null, placePhotos: [] }),
     needMap ? searchOpenStreetMapPlace(subject) : Promise.resolve(null),
-    needPictures && isAgri ? searchINaturalistImages(subject) : Promise.resolve([]),
+    needPictures && (isAgri || wantsExplicitPictures(query)) ? searchINaturalistImages(subject) : Promise.resolve([]),
     needPictures ? searchOpenverseImages(subject) : Promise.resolve([]),
     needPictures ? searchWikimediaCommonsImages(subject) : Promise.resolve([]),
   ]);
@@ -346,8 +354,8 @@ export async function gatherPicturesAndMapContext(
 
   for (const img of placesRes.placePhotos) pushImg(img);
   for (const img of inatImgs) pushImg(img);
-  for (const img of openverseImgs) pushImg(img);
   for (const img of commonsImgs) pushImg(img);
+  for (const img of openverseImgs) pushImg(img);
 
   return {
     mapData,

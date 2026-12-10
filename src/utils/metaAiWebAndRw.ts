@@ -347,7 +347,19 @@ export function isTrustedAuthorityDomain(host: string): boolean {
     host === 'gov.rw' ||
     host.endsWith('.gov.rw') ||
     host === 'rab.gov.rw' ||
+    host === 'rab.com' ||
+    host === 'naeb.gov.rw' ||
     host === 'minagri.gov.rw' ||
+    host === 'mineduc.gov.rw' ||
+    host === 'reb.rw' ||
+    host.endsWith('.reb.rw') ||
+    host === 'nesa.gov.rw' ||
+    host === 'hec.gov.rw' ||
+    host === 'rtb.gov.rw' ||
+    host === 'rgb.rw' ||
+    host.endsWith('.rgb.rw') ||
+    host === 'parliament.gov.rw' ||
+    host === 'primature.gov.rw' ||
     host === 'ur.ac.rw' ||
     host.endsWith('.ur.ac.rw') ||
     host.endsWith('.ac.rw') ||
@@ -361,7 +373,14 @@ export function isTrustedAuthorityDomain(host: string): boolean {
     host === 'bbc.com' ||
     host === 'bbc.co.uk' ||
     host.endsWith('.bbc.com') ||
+    host.endsWith('.bbc.co.uk') ||
     host.endsWith('britannica.com') ||
+    host === 'khanacademy.org' ||
+    host.endsWith('.khanacademy.org') ||
+    host === 'brainly.com' ||
+    host.endsWith('.brainly.com') ||
+    host.includes('agrotech') ||
+    host.includes('agritech') ||
     host === 'fao.org' ||
     host.endsWith('.fao.org') ||
     host === 'plantvillage.psu.edu' ||
@@ -397,12 +416,27 @@ export function isTrustedAuthorityDomain(host: string): boolean {
     host === 'worldwildlife.org' ||
     host === 'nature.com' ||
     host === 'sciencedirect.com' ||
+    host === 'springer.com' ||
+    host === 'frontiersin.org' ||
+    host === 'mdpi.com' ||
     host === 'nih.gov'
   );
 }
 
 export function isPlantOrAgricultureQuery(query: string): boolean {
-  return /\b(plant|plants|crop|crops|agriculture|agricultural|farming|farm|agronomy|horticulture|botany|soil|fertilizer|compost|seed|seeds|seedling|harvest|yield|irrigation|pruning|propagate|cultivat\w*|grow|growing|plant care|leaf|leaves|root|roots|stem|flower|fruit|blight|rust|wilt|mosaic|mildew|rot|leaf spot|fungus|fungal|bacteria|bacterial|viral|virus|disease|diseases|symptom|symptoms|treatment|treat|cure|remedy|pest|pests|insect|insects|aphid|aphids|caterpillar|armyworm|weevil|mite|mites|nematode|beetle|whitefly|locust|pesticide|fungicide|organic control|ipm|banana|maize|corn|cassava|beans|bean|potato|tomato|coffee|tea|rice|wheat|sorghum|avocado|mango|cabbage|onion|passion fruit|soybean|igihingwa|ibihingwa|ubuhinzi|igiti|ibiti|imbuto|indwara|ibimenyetso|umuti|kuvura|udukoko|kurwanya|guhinga|fumbire|ifumbire|ubutaka|ibibabi|imizi|ikigori|ibigori|ibishyimbo|ibirayi|imyumbati|igitoki|insina|ikawa|icyayi|umuceri|inyanya|plante|plantes|maladie|sympt[oô]mes|traitement|ravageur|mmea|mimea|ugonjwa|dalili|matibabu|wadudu|kilimo)\b/i.test(
+  return /\b(plant|plants|crop|crops|agriculture|agricultural|agribusiness|agroforestry|agrotech|agritech|farming|farm|farmer|farmers|agronomy|horticulture|botany|soil|fertilizer|compost|npk|urea|dap|seed|seeds|seedling|germination|spacing|harvest|post-harvest|postharvest|yield|irrigation|greenhouse|hydroponics|mulch|pruning|propagate|cultivat\w*|grow|growing|plant care|leaf|leaves|root|roots|stem|flower|fruit|blight|rust|wilt|mosaic|mildew|rot|leaf spot|fungus|fungal|bacteria|bacterial|viral|virus|disease|diseases|symptom|symptoms|treatment|treat|cure|remedy|pest|pests|insect|insects|aphid|aphids|caterpillar|armyworm|weevil|mite|mites|nematode|beetle|whitefly|locust|pesticide|fungicide|organic control|ipm|livestock|cattle|dairy|poultry|goat|pig|aquaculture|fish farming|rab|naeb|minagri|banana|maize|corn|cassava|beans|bean|potato|tomato|coffee|tea|rice|wheat|sorghum|avocado|mango|cabbage|onion|passion fruit|soybean|pyrethrum|igihingwa|ibihingwa|ubuhinzi|ubworozi|umuhinzi|umusaruro|igiti|ibiti|imbuto|indwara|ibimenyetso|umuti|kuvura|udukoko|kurwanya|guhinga|fumbire|ifumbire|ubutaka|ibibabi|imizi|ikigori|ibigori|ibishyimbo|ibirayi|imyumbati|igitoki|insina|ikawa|icyayi|umuceri|inyanya|plante|plantes|maladie|sympt[oô]mes|traitement|ravageur|mmea|mimea|ugonjwa|dalili|matibabu|wadudu|kilimo)\b/i.test(
+    query
+  );
+}
+
+export function isPoliticsOrGovernanceQuery(query: string): boolean {
+  return /\b(politics|political|governance|government|parliament|senate|cabinet|minister|ministry|president|prime minister|mayor|governor|election|elections|voting|democracy|constitution|policy|policies|public administration|decentralization|imihigo|vision 2050|nst1|nst2|rgb|parliamentary|bill|legislation|law|laws|diplomacy|foreign policy|united nations|african union|east african community|eac|guverinoma|politiki|imiyoborere|inteko ishinga amategeko|itegeko|itegeko nshinga|amatora|siasa|utawala|serikali|bunge|gouvernement|politique|gouvernance)\b/i.test(
+    query
+  );
+}
+
+export function isSchoolStudiesQuery(query: string): boolean {
+  return /\b(school|study|studies|student|students|homework|assignment|exam|exams|test|syllabus|curriculum|reb|nesa|hec|mineduc|university|college|secondary|primary|a-level|o-level|mcb|pcb|pcm|physics|chemistry|biology|mathematics|math|algebra|geometry|calculus|trigonometry|geography|history|economics|literature|essay|lesson|notes|theorem|formula|equation|cell|mitosis|meiosis|osmosis|photosynthesis|respiration|newton|ohm|mole|periodic table|ishuri|amasomo|ikizamini|umunyeshuri|kaminuza|ubumenyi|shule|masomo|mtihani|mwanafunzi|école|études|examen|élève)\b/i.test(
     query
   );
 }
@@ -410,6 +444,7 @@ export function isPlantOrAgricultureQuery(query: string): boolean {
 const QUERY_STOP_WORDS = new Set([
   'the', 'and', 'for', 'are', 'was', 'were', 'what', 'which', 'who', 'when', 'where', 'why', 'how',
   'from', 'with', 'about', 'that', 'this', 'into', 'does', 'can', 'will', 'site', 'com', 'org',
+  'role', 'roles', 'importance', 'function', 'functions', 'purpose', 'work', 'works', 'explain', 'tell',
 ]);
 
 export function extractQueryKeywords(query: string): string[] {
@@ -443,6 +478,28 @@ function scoreWebResult(query: string, title: string, url: string, snippet: stri
     score += 30;
   }
 
+  // Domain-matched authority boost by topic category
+  if (
+    isPlantOrAgricultureQuery(query) &&
+    /(rab\.gov\.rw|rab\.com|naeb\.gov\.rw|minagri\.gov\.rw|fao\.org|cabi\.org|cgiar\.org|plantvillage|iita\.org|cipotato\.org|agrotech|agritech|caff\.ur\.ac\.rw|europepmc\.org)/i.test(
+      host
+    )
+  ) {
+    score += 18;
+  } else if (
+    isPoliticsOrGovernanceQuery(query) &&
+    /(gov\.rw|rgb\.rw|parliament\.gov\.rw|bbc\.com|igihe\.com|newtimes\.co\.rw|worldbank\.org|un\.org)/i.test(host)
+  ) {
+    score += 16;
+  } else if (
+    isSchoolStudiesQuery(query) &&
+    /(ac\.rw|reb\.rw|mineduc\.gov\.rw|nesa\.gov\.rw|khanacademy\.org|brainly\.com|bbc\.co\.uk|britannica\.com)/i.test(
+      host
+    )
+  ) {
+    score += 16;
+  }
+
   if (
     /\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(url) ||
     /^PDF\b/i.test(title.trim()) ||
@@ -457,14 +514,28 @@ function scoreWebResult(query: string, title: string, url: string, snippet: stri
 }
 
 export function cleanSearchTermsForWeb(rawQuery: string): string {
-  return rawQuery
+  const cleaned = rawQuery
     .replace(
-      /^(?:please\s+|can you\s+|could you\s+|would you\s+)*(?:list\s+\d*\s*(?:of\s+)?|name\s+\d*\s*(?:of\s+)?|give\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?|list|examples?)\s*(?:of|for)?\s*|show\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?)?\s*(?:of|for)?\s*|explain\s+(?:how|what|why|about)?\s*|tell\s+me\s+(?:about\s+)?|what\s+are\s+the\s+|describe\s+)/i,
+      /^(?:please\s+|can you\s+|could you\s+|would you\s+)*(?:list\s+\d*\s*(?:of\s+)?|name\s+\d*\s*(?:of\s+)?|give\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?|list|examples?)\s*(?:of|for)?\s*|show\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?)?\s*(?:of|for)?\s*|explain\s+(?:how|what|why|about)?\s*|tell\s+me\s+(?:about\s+)?|what\s+(?:is|are)\s+(?:the\s+)?|describe\s+)/i,
       ''
     )
+    .replace(/^(?:the\s+)?(?:role|importance|purpose|functions?|overview)\s+of\s+/i, '')
     .replace(/\b(?:using google maps?|on google maps?|from google maps?|with pictures?|and give image|with image)\b/gi, ' ')
     .replace(/\s+/g, ' ')
-    .trim() || rawQuery.trim();
+    .trim();
+
+  return cleaned || rawQuery.trim();
+}
+
+function expandKnownInstitutions(query: string): string {
+  const hasRwanda = /\brwanda\b/i.test(query);
+  return query
+    .replace(/\bNAEB\b/g, hasRwanda ? 'NAEB' : 'NAEB Rwanda')
+    .replace(/\bRAB\b/g, hasRwanda ? 'RAB agriculture' : 'RAB Rwanda agriculture')
+    .replace(/\bMINAGRI\b/g, hasRwanda ? 'MINAGRI agriculture' : 'MINAGRI Rwanda agriculture')
+    .replace(/\bRGB\b/g, hasRwanda ? 'RGB governance' : 'RGB Rwanda governance')
+    .replace(/\bREB\b/g, hasRwanda ? 'REB education' : 'REB Rwanda education')
+    .replace(/\bNESA\b/g, hasRwanda ? 'NESA exams' : 'NESA Rwanda exams');
 }
 
 function parseBingMarkdown(txt: string, cleanQuery: string, limit: number, engineTag: string): WebSearchHit[] {
@@ -486,7 +557,7 @@ function parseBingMarkdown(txt: string, cleanQuery: string, limit: number, engin
     }
 
     if (
-      /bing\.com\/(?:ck|aclick|search|th|images|videos|maps)|^https?:\/\/th\.bing\.com|go\.microsoft\.com|microsoft\.com\/[^/]+\/privacy/i.test(
+      /bing\.com\/(?:ck|aclick|search|th|images|videos|maps)|^https?:\/\/th\.bing\.com|go\.microsoft\.com|microsoft\.com\/[^/]+\/privacy|nickfinder\.com|namertag\.com|namegenerator|usernameguide|namescrunch|nameskindom|namehubes\.com|exitlag\.com/i.test(
         targetUrl
       )
     ) {
@@ -513,6 +584,11 @@ function parseBingMarkdown(txt: string, cleanQuery: string, limit: number, engin
     if (/\bPagination\b|\bFORM=PERE\b|\bFPIG=/i.test(rawBody)) continue;
     const snippet = cleanSnippetArtifacts(rawBody).slice(0, 440);
     if (!title || !targetUrl || snippet.length < 22) continue;
+
+    const qWords = extractQueryKeywords(cleanQuery);
+    const combinedLower = `${title} ${snippet}`.toLowerCase();
+    const matchedCount = qWords.filter((w) => combinedLower.includes(w)).length;
+    if (qWords.length >= 1 && matchedCount === 0) continue;
 
     hits.push({
       title,
@@ -574,7 +650,7 @@ function parseDdgLiteMarkdown(txt: string, cleanQuery: string, limit: number, en
 
 export async function searchBingWebViaJina(query: string, limit = 18): Promise<WebSearchHit[]> {
   const url = `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(query)}&count=20`;
-  const txt = await fetchTextWithTimeout(url, 4200, 'text/plain');
+  const txt = await fetchTextWithTimeout(url, 6200, 'text/plain');
   if (!txt) return [];
   return parseBingMarkdown(txt, query, limit, 'bing');
 }
@@ -626,8 +702,8 @@ async function searchEuropePmcApi(query: string): Promise<WebSearchHit[]> {
     const hits: WebSearchHit[] = [];
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
-      const title = cleanSnippetArtifacts(String(r?.title || ''));
-      const abs = cleanSnippetArtifacts(String(r?.abstractText || ''));
+      const title = cleanSnippetArtifacts(decodeXmlEntities(String(r?.title || '')));
+      const abs = cleanSnippetArtifacts(decodeXmlEntities(String(r?.abstractText || '')));
       const docUrl = r?.pmcid
         ? `https://europepmc.org/article/PMC/${r.pmcid}`
         : r?.pmid
@@ -649,37 +725,91 @@ async function searchEuropePmcApi(query: string): Promise<WebSearchHit[]> {
   }
 }
 
+async function fetchDirectRwandaPortalHits(query: string): Promise<WebSearchHit[]> {
+  const portals: Array<{ re: RegExp; url: string; title: string; domain: string }> = [
+    { re: /\bNAEB\b|agricultural export/i, url: 'https://www.naeb.gov.rw/about-naeb/overview', title: 'NAEB - National Agricultural Export Development Board (Overview)', domain: 'naeb.gov.rw' },
+    { re: /\bNAEB\b[\s\S]*\bcoffee\b|\brwanda\b[\s\S]*\bcoffee\b/i, url: 'https://www.naeb.gov.rw/rwanda-coffee', title: 'NAEB - Rwanda Coffee Exports', domain: 'naeb.gov.rw' },
+    { re: /\bNAEB\b[\s\S]*\btea\b|\brwanda\b[\s\S]*\btea\b/i, url: 'https://www.naeb.gov.rw/rwanda-tea', title: 'NAEB - Rwanda Tea Exports', domain: 'naeb.gov.rw' },
+    { re: /\bRAB\b|agriculture.*board|animal resources|\brwanda\b[\s\S]*\b(?:agriculture|crop|maize|soil|erosion)\b/i, url: 'https://www.rab.gov.rw/about-rab', title: 'RAB - Rwanda Agriculture and Animal Resources Development Board', domain: 'rab.gov.rw' },
+    { re: /\bMINAGRI\b|ministry of agriculture|\brwanda\b[\s\S]*\b(?:agriculture|farming|soil|irrigation)\b/i, url: 'https://www.minagri.gov.rw/', title: 'MINAGRI - Ministry of Agriculture and Animal Resources', domain: 'minagri.gov.rw' },
+    { re: /\bparliament\b|\bsenate\b|chamber of deputies/i, url: 'https://www.parliament.gov.rw/', title: 'Parliament of Rwanda', domain: 'parliament.gov.rw' },
+    { re: /\bgovernment\b|\bgov\.rw\b|\brwanda\b/i, url: 'https://www.gov.rw/', title: 'Government of Rwanda (gov.rw)', domain: 'gov.rw' },
+    { re: /\bRGB\b|governance board/i, url: 'https://www.rgb.rw/', title: 'RGB - Rwanda Governance Board', domain: 'rgb.rw' },
+  ];
+
+  const matched = portals.filter((p) => p.re.test(query)).slice(0, 3);
+  if (matched.length === 0) return [];
+
+  const qWords = extractQueryKeywords(query);
+  const results = await Promise.all(
+    matched.map(async (p) => {
+      const html = await fetchTextWithTimeout(p.url, 3200, 'text/html');
+      if (!html) return null;
+      const metaDesc =
+        html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']{45,360})["']/i)?.[1] ||
+        html.match(/<meta[^>]+content=["']([^"']{45,360})["'][^>]+name=["']description["']/i)?.[1] ||
+        '';
+      const pMatches = Array.from(html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi))
+        .map((m) => decodeXmlEntities(m[1]).trim())
+        .filter(
+          (s) =>
+            s.length >= 60 &&
+            s.length <= 420 &&
+            !/\b(NAVIGATION|QUICK LINKS|More News|Our Partners|Read more|All rights reserved|cookies)\b/i.test(s)
+        );
+      const candidates = [decodeXmlEntities(metaDesc), ...pMatches].filter((s) => s.length >= 45);
+      const best =
+        candidates.sort((a, b) => {
+          const ha = qWords.filter((w) => a.toLowerCase().includes(w)).length;
+          const hb = qWords.filter((w) => b.toLowerCase().includes(w)).length;
+          return hb - ha;
+        })[0] || '';
+      if (!best) return null;
+      return {
+        title: p.title,
+        url: p.url,
+        snippet: best,
+        domain: p.domain,
+        score: scoreWebResult(query, p.title, p.url, best, 0) + 18,
+        engines: ['direct-rw-portal'],
+      } as WebSearchHit;
+    })
+  );
+  return results.filter((x): x is WebSearchHit => Boolean(x));
+}
+
 /**
- * Targeted parallel query checking primary global, Rwandan & agricultural non-Wikipedia authorities
- * (gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, fao.org, plantvillage, cabi, rhs, rab.gov.rw, Europe PMC).
+ * Targeted query checking primary global, Rwandan & agricultural non-Wikipedia authorities
+ * (rab.gov.rw, naeb.gov.rw, minagri.gov.rw, gov.rw, bbc.com, igihe.com, worldbank.org, ur.ac.rw, fao.org, cabi, Europe PMC).
  */
 export async function searchTrustedAuthorityWebsites(query: string): Promise<WebSearchHit[]> {
   const cleanKeywords = extractQueryKeywords(query);
   if (cleanKeywords.length === 0) return [];
 
-  const isAgriOrScience =
-    isPlantOrAgricultureQuery(query) ||
+  const isAgri = isPlantOrAgricultureQuery(query);
+  const isScienceOrStudies =
+    isSchoolStudiesQuery(query) ||
     /\b(photosynthesis|chlorophyll|biology|cell|respiration|disease|virus|bacteria|infection|medicine|treatment|climate|soil|ecology|genetics|nutrition)\b/i.test(
       query
     );
+  const isPolitics = isPoliticsOrGovernanceQuery(query);
 
-  const siteFilter = isAgriOrScience
-    ? '(site:fao.org OR site:cabi.org OR site:plantvillage.psu.edu OR site:rhs.org.uk OR site:rab.gov.rw OR site:minagri.gov.rw OR site:britannica.com OR site:ur.ac.rw)'
-    : '(site:gov.rw OR site:bbc.com OR site:igihe.com OR site:worldbank.org OR site:ur.ac.rw OR site:reuters.com OR site:un.org OR site:britannica.com)';
+  const siteFilter = isAgri
+    ? '(site:rab.gov.rw OR site:naeb.gov.rw OR site:minagri.gov.rw OR site:fao.org OR site:cabi.org OR site:cgiar.org OR site:plantvillage.psu.edu OR site:ur.ac.rw)'
+    : isPolitics
+      ? '(site:gov.rw OR site:rgb.rw OR site:parliament.gov.rw OR site:bbc.com OR site:igihe.com OR site:newtimes.co.rw OR site:worldbank.org OR site:un.org)'
+      : isScienceOrStudies
+        ? '(site:ur.ac.rw OR site:reb.rw OR site:mineduc.gov.rw OR site:nesa.gov.rw OR site:bbc.co.uk OR site:khanacademy.org OR site:brainly.com OR site:britannica.com)'
+        : '(site:gov.rw OR site:bbc.com OR site:igihe.com OR site:worldbank.org OR site:ur.ac.rw OR site:reuters.com OR site:un.org OR site:britannica.com)';
 
-  const [bingAuthTxt, wbHits, epmcHits] = await Promise.all([
-    fetchTextWithTimeout(
-      `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(`${siteFilter} ${query}`)}&count=15`,
-      4200,
-      'text/plain'
-    ),
-    searchWorldBankApi(query),
-    isAgriOrScience ? searchEuropePmcApi(query) : Promise.resolve([]),
-  ]);
+  const bingAuthTxt = await fetchTextWithTimeout(
+    `https://r.jina.ai/https://www.bing.com/search?q=${encodeURIComponent(`${siteFilter} ${query}`)}&count=16`,
+    5200,
+    'text/plain'
+  );
+  const bingAuthHits = bingAuthTxt ? parseBingMarkdown(bingAuthTxt, query, 15, 'authority-bing') : [];
 
-  const bingAuthHits = bingAuthTxt ? parseBingMarkdown(bingAuthTxt, query, 14, 'authority-bing') : [];
-
-  return [...epmcHits, ...wbHits, ...bingAuthHits].filter((h) => {
+  return bingAuthHits.filter((h) => {
     const low = `${h.title} ${h.snippet}`.toLowerCase();
     const matched = cleanKeywords.filter((w) => low.includes(w)).length;
     return matched >= Math.min(2, cleanKeywords.length) || h.score >= 46;
@@ -881,18 +1011,29 @@ export async function verifyAcrossMultipleWebsites(
   }
 ): Promise<MultiWebsiteVerificationResult> {
   const { lowBandwidth = false, includeNews = true, deepReadPages = true } = options || {};
-  const cleanedQuery = cleanSearchTermsForWeb(searchQuery);
+  const cleanedQuery = expandKnownInstitutions(cleanSearchTermsForWeb(searchQuery));
   const isNewsQuery = /\b(news|latest|today|recent|update|breaking|amakuru|habari|actualit)\b/i.test(searchQuery);
+  const isAgriOrScience =
+    isPlantOrAgricultureQuery(searchQuery) ||
+    isSchoolStudiesQuery(searchQuery) ||
+    /\b(photosynthesis|chlorophyll|biology|cell|respiration|disease|virus|bacteria|infection|medicine|treatment|climate|soil|ecology|genetics|nutrition)\b/i.test(
+      searchQuery
+    );
 
-  const [bingRes, authRes, newsRes] = await Promise.allSettled([
+  // Fire ONE r.jina.ai Bing search in parallel with direct JSON/XML/HTML portals (avoids r.jina.ai concurrency throttling)
+  const [bingRes, wbRes, epmcRes, rwPortalRes, newsRes] = await Promise.allSettled([
     searchBingWebViaJina(`${cleanedQuery} -site:wikipedia.org`, 20),
-    searchTrustedAuthorityWebsites(cleanedQuery),
+    searchWorldBankApi(cleanedQuery),
+    isAgriOrScience ? searchEuropePmcApi(cleanedQuery) : Promise.resolve([]),
+    fetchDirectRwandaPortalHits(searchQuery),
     includeNews ? searchGoogleNewsRss(cleanedQuery, 10) : Promise.resolve([]),
   ]);
 
   const rawPool: WebSearchHit[] = [
     ...(bingRes.status === 'fulfilled' ? bingRes.value : []),
-    ...(authRes.status === 'fulfilled' ? authRes.value : []),
+    ...(wbRes.status === 'fulfilled' ? wbRes.value : []),
+    ...(epmcRes.status === 'fulfilled' ? epmcRes.value : []),
+    ...(rwPortalRes.status === 'fulfilled' ? rwPortalRes.value : []),
     ...(newsRes.status === 'fulfilled'
       ? newsRes.value.map((h) => ({
           ...h,
@@ -901,6 +1042,13 @@ export async function verifyAcrossMultipleWebsites(
         }))
       : []),
   ];
+
+  // Sequential authority-site fallback via r.jina.ai ONLY if open pool has < 10 non-Wikipedia hits
+  const preNonWikiCount = rawPool.filter((h) => !h.domain.includes('wikipedia.org')).length;
+  if (preNonWikiCount < 10) {
+    const authExtra = await searchTrustedAuthorityWebsites(cleanedQuery).catch(() => []);
+    rawPool.push(...authExtra);
+  }
 
   // Merge duplicate canonical URLs and award consensus bonus when corroborated by multiple search providers
   const mergedMap = new Map<string, WebSearchHit>();

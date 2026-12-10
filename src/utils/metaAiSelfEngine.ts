@@ -195,10 +195,12 @@ function evaluateSafeMath(raw: string): number | null {
     .replace(/×/g, '*')
     .replace(/÷/g, '/')
     .replace(/−/g, '-')
+    .replace(/π/g, `(${Math.PI})`)
+    .replace(/\bpi\b/g, `(${Math.PI})`)
     .replace(/,/g, '');
 
   const hasExplicitMathPrefix =
-    /^(?:can you\s+|please\s+|could you\s+)?(?:what\s+is|calculate|compute|solve|eval|evaluate|combien\s+fait|combien\s+font|calcule|hesabu|ni\s+angahe|bara)\b/i.test(
+    /^(?:can you\s+|please\s+|could you\s+)?(?:what\s+is|calculate|compute|solve|eval|evaluate|find\s+(?:the\s+)?value\s+of|combien\s+fait|combien\s+font|calcule|hesabu|ni\s+angahe|bara)\b/i.test(
       expr
     );
 
@@ -206,11 +208,24 @@ function evaluateSafeMath(raw: string): number | null {
   expr = expr
     .replace(/^(?:can you\s+|please\s+|could you\s+|tell me\s+)+/i, '')
     .replace(
-      /^(?:what\s+is|calculate|compute|solve|eval|evaluate|combien\s+fait|combien\s+font|calcule|hesabu|ni\s+angahe|bara)\s+/i,
+      /^(?:what\s+is|calculate|compute|solve|eval|evaluate|find\s+(?:the\s+)?value\s+of|combien\s+fait|combien\s+font|calcule|hesabu|ni\s+angahe|bara)\s+/i,
       ''
     )
     .replace(/\s*(?:ni\s+angahe|what\s+is|please|merci|murakoze|asante|[=?])+$/gi, '')
     .trim();
+
+  // Natural word math operators
+  expr = expr
+    .replace(/\bsquare\s+root\s+of\s+(-?\d+(?:\.\d+)?)\b/gi, 'sqrt($1)')
+    .replace(/\bcube\s+root\s+of\s+(-?\d+(?:\.\d+)?)\b/gi, 'cbrt($1)')
+    .replace(/\b(-?\d+(?:\.\d+)?)\s+to\s+the\s+power\s+of\s+(-?\d+(?:\.\d+)?)\b/gi, '($1^$2)')
+    .replace(/\b(-?\d+(?:\.\d+)?)\s+squared\b/gi, '($1^2)')
+    .replace(/\b(-?\d+(?:\.\d+)?)\s+cubed\b/gi, '($1^3)')
+    .replace(/\bhalf\s+of\s+(-?\d+(?:\.\d+)?)\b/gi, '($1/2)')
+    .replace(/\bplus\b/gi, '+')
+    .replace(/\bminus\b/gi, '-')
+    .replace(/\b(?:times|multiplied\s+by)\b/gi, '*')
+    .replace(/\bdivided\s+by\b/gi, '/');
 
   // Natural word percentages: "15% of 200", "20% off 150", "increase 150 by 20%", "decrease 150 by 20%"
   const pctOfMatch = expr.match(/^(-?\d+(?:\.\d+)?)\s*%\s*(?:of|ya|de|wa)\s*(-?\d+(?:\.\d+)?)$/i);
@@ -242,7 +257,7 @@ function evaluateSafeMath(raw: string): number | null {
   }
 
   // Require at least one mathematical operator or function so bare years like "2026" aren't echoed
-  const hasMathSymbol = /[+\-*/^%]|\bsqrt\s*\(|\babs\s*\(/i.test(expr);
+  const hasMathSymbol = /[+\-*/^%]|\b(?:sqrt|cbrt|abs|log10|log|ln)\s*\(/i.test(expr);
   if (!hasMathSymbol && !hasExplicitMathPrefix) {
     return null;
   }
@@ -250,15 +265,27 @@ function evaluateSafeMath(raw: string): number | null {
     return null;
   }
 
-  // Support sqrt(n) and abs(n)
+  // Support sqrt(n), cbrt(n), abs(n), log/log10(n), ln(n)
   for (let pass = 0; pass < 3; pass++) {
     expr = expr.replace(/sqrt\(\s*([^()]+)\s*\)/gi, (_, inner) => {
       const val = evaluateSafeMath(inner);
       return val !== null && val >= 0 ? String(Math.sqrt(val)) : 'NaN';
     });
+    expr = expr.replace(/cbrt\(\s*([^()]+)\s*\)/gi, (_, inner) => {
+      const val = evaluateSafeMath(inner);
+      return val !== null ? String(Math.cbrt(val)) : 'NaN';
+    });
     expr = expr.replace(/abs\(\s*([^()]+)\s*\)/gi, (_, inner) => {
       const val = evaluateSafeMath(inner);
       return val !== null ? String(Math.abs(val)) : 'NaN';
+    });
+    expr = expr.replace(/\b(?:log10|log)\(\s*([^()]+)\s*\)/gi, (_, inner) => {
+      const val = evaluateSafeMath(inner);
+      return val !== null && val > 0 ? String(Math.log10(val)) : 'NaN';
+    });
+    expr = expr.replace(/\bln\(\s*([^()]+)\s*\)/gi, (_, inner) => {
+      const val = evaluateSafeMath(inner);
+      return val !== null && val > 0 ? String(Math.log(val)) : 'NaN';
     });
   }
 
@@ -357,7 +384,7 @@ function evaluateSafeMath(raw: string): number | null {
 }
 
 interface UnitDef {
-  category: 'length' | 'mass' | 'volume' | 'data' | 'time';
+  category: 'length' | 'mass' | 'volume' | 'data' | 'time' | 'area';
   factorToBase: number;
   label: string;
 }
@@ -419,6 +446,18 @@ const UNIT_DEFS: Record<string, UnitDef> = {
   gal: { category: 'volume', factorToBase: 3.785411784, label: 'gallons' },
   gallon: { category: 'volume', factorToBase: 3.785411784, label: 'gallons' },
   gallons: { category: 'volume', factorToBase: 3.785411784, label: 'gallons' },
+
+  m2: { category: 'area', factorToBase: 1, label: 'm²' },
+  sqm: { category: 'area', factorToBase: 1, label: 'm²' },
+  are: { category: 'area', factorToBase: 100, label: 'ares' },
+  ares: { category: 'area', factorToBase: 100, label: 'ares' },
+  ha: { category: 'area', factorToBase: 10_000, label: 'ha' },
+  hectare: { category: 'area', factorToBase: 10_000, label: 'hectares' },
+  hectares: { category: 'area', factorToBase: 10_000, label: 'hectares' },
+  acre: { category: 'area', factorToBase: 4046.8564224, label: 'acres' },
+  acres: { category: 'area', factorToBase: 4046.8564224, label: 'acres' },
+  km2: { category: 'area', factorToBase: 1_000_000, label: 'km²' },
+  sqkm: { category: 'area', factorToBase: 1_000_000, label: 'km²' },
 
   kb: { category: 'data', factorToBase: 1 / 1024, label: 'KB' },
   mb: { category: 'data', factorToBase: 1, label: 'MB' },
@@ -494,6 +533,275 @@ function tryUnitConversion(query: string, lang: AppLanguage): SelfEngineResult |
   return { answer: label[lang], sources: [], engine: 'self-local' };
 }
 
+function tryStructuredCalculation(query: string, lang: AppLanguage): SelfEngineResult | null {
+  const q = query.trim();
+
+  // A. Quadratic equation: ax^2 + bx + c = 0
+  const quadClean = q
+    .replace(/^(?:please\s+|can you\s+)?(?:solve(?:\s+for\s+x)?|find\s+x|calculate)\s*:?\s*/i, '')
+    .replace(/²/g, '^2')
+    .replace(/\s+/g, '')
+    .replace(/−/g, '-');
+  const quadMatch = quadClean.match(/^([+-]?\d*(?:\.\d+)?)x\^2([+-]\d*(?:\.\d+)?)?x?([+-]\d+(?:\.\d+)?)?=0$/i);
+  if (quadMatch) {
+    const parseCoef = (raw: string | undefined, defOne: boolean) => {
+      if (!raw) return defOne ? 1 : 0;
+      if (raw === '+' || raw === '-') return raw === '-' ? -1 : 1;
+      return Number(raw);
+    };
+    const a = parseCoef(quadMatch[1], true);
+    let b = 0;
+    let c = 0;
+    const rhsBody = quadClean.slice(quadMatch[1].length + 3, -2); // after x^2 up to =0
+    const xTerm = rhsBody.match(/([+-]?\d*(?:\.\d+)?)x/i);
+    if (xTerm) {
+      b = parseCoef(xTerm[1], true);
+      const rest = rhsBody.replace(xTerm[0], '');
+      if (rest) c = Number(rest);
+    } else if (rhsBody) {
+      c = Number(rhsBody);
+    }
+    if (a !== 0 && Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c)) {
+      const disc = b * b - 4 * a * c;
+      if (disc < 0) {
+        const msg: Record<AppLanguage, string> = {
+          en: `**Quadratic Equation:** ${a}x² + (${b})x + (${c}) = 0\n- Discriminant Δ = b² - 4ac = **${formatNumberClean(disc)}** (< 0)\n- **Result:** No real solutions (complex roots only).`,
+          rw: `**Ekwasisiyo ya kabiri:** ${a}x² + (${b})x + (${c}) = 0\n- Δ = b² - 4ac = **${formatNumberClean(disc)}** (< 0)\n- **Igisubizo:** Nta gisubizo nyakuri (real root) kibamo.`,
+          sw: `**Mlinganyo wa Quadratic:** ${a}x² + (${b})x + (${c}) = 0\n- Δ = b² - 4ac = **${formatNumberClean(disc)}** (< 0)\n- **Jibu:** Hakuna jawabu halisi (real roots).`,
+          fr: `**Équation du 2e degré :** ${a}x² + (${b})x + (${c}) = 0\n- Discriminant Δ = b² - 4ac = **${formatNumberClean(disc)}** (< 0)\n- **Résultat :** Pas de solution réelle.`,
+        };
+        return { answer: msg[lang], sources: [], engine: 'self-local' };
+      }
+      const sqrtD = Math.sqrt(disc);
+      const x1 = (-b + sqrtD) / (2 * a);
+      const x2 = (-b - sqrtD) / (2 * a);
+      const solStr =
+        disc === 0
+          ? `x = **${formatNumberClean(x1)}**`
+          : `x₁ = **${formatNumberClean(x1)}**, x₂ = **${formatNumberClean(x2)}**`;
+      const msg: Record<AppLanguage, string> = {
+        en: `**Step-by-Step Solution:**\n1. Identify coefficients: a = ${a}, b = ${b}, c = ${c}\n2. Discriminant: Δ = (${b})² - 4(${a})(${c}) = **${formatNumberClean(disc)}**\n3. Formula: x = (-b ± √Δ) / (2a)\n- **Final Answer:** ${solStr}`,
+        rw: `**Uko ikorwa intambwe ku ntambwe:**\n1. a = ${a}, b = ${b}, c = ${c}\n2. Δ = (${b})² - 4(${a})(${c}) = **${formatNumberClean(disc)}**\n3. x = (-b ± √Δ) / (2a)\n- **Igisubizo:** ${solStr}`,
+        sw: `**Hatua kwa Hatua:**\n1. a = ${a}, b = ${b}, c = ${c}\n2. Δ = (${b})² - 4(${a})(${c}) = **${formatNumberClean(disc)}**\n3. x = (-b ± √Δ) / (2a)\n- **Jibu:** ${solStr}`,
+        fr: `**Résolution étape par étape :**\n1. a = ${a}, b = ${b}, c = ${c}\n2. Δ = (${b})² - 4(${a})(${c}) = **${formatNumberClean(disc)}**\n3. x = (-b ± √Δ) / (2a)\n- **Réponse finale :** ${solStr}`,
+      };
+      return { answer: msg[lang], sources: [], engine: 'self-local' };
+    }
+  }
+
+  // B. Linear equation in x (e.g. "solve 2x + 6 = 14", "3x - 5 = 16", "5x = 35")
+  const linClean = q
+    .replace(/^(?:please\s+|can you\s+)?(?:solve(?:\s+for\s+x)?|find\s+x|calculate)\s*:?\s*/i, '')
+    .replace(/\s+/g, '')
+    .replace(/−/g, '-');
+  if (/^[+-]?\d*(?:\.\d+)?x(?:[+-]\d+(?:\.\d+)?)?=[+-]?\d+(?:\.\d+)?$/i.test(linClean)) {
+    const [lhs, rhs] = linClean.split('=');
+    const lhsMatch = lhs.match(/^([+-]?\d*(?:\.\d+)?)x([+-]\d+(?:\.\d+)?)?$/i);
+    if (lhsMatch) {
+      const aRaw = lhsMatch[1];
+      const a = aRaw === '' || aRaw === '+' ? 1 : aRaw === '-' ? -1 : Number(aRaw);
+      const b = lhsMatch[2] ? Number(lhsMatch[2]) : 0;
+      const c = Number(rhs);
+      if (a !== 0 && Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c)) {
+        const x = (c - b) / a;
+        const step1 =
+          b === 0
+            ? `${a}x = ${c}`
+            : b > 0
+              ? `Subtract ${b} from both sides: ${a}x = ${c} - ${b} = ${formatNumberClean(c - b)}`
+              : `Add ${Math.abs(b)} to both sides: ${a}x = ${c} + ${Math.abs(b)} = ${formatNumberClean(c - b)}`;
+        const msg: Record<AppLanguage, string> = {
+          en: `**Step-by-Step Solution:**\n1. ${step1}\n2. Divide both sides by ${a}: x = ${formatNumberClean(c - b)} ÷ ${a}\n- **Final Answer:** x = **${formatNumberClean(x)}**`,
+          rw: `**Uko bikorwa intambwe ku ntambwe:**\n1. ${step1}\n2. Gabanya impande zombi na ${a}: x = ${formatNumberClean(c - b)} ÷ ${a}\n- **Igisubizo:** x = **${formatNumberClean(x)}**`,
+          sw: `**Hatua kwa Hatua:**\n1. ${step1}\n2. Gawanya pande zote mbili kwa ${a}: x = ${formatNumberClean(c - b)} ÷ ${a}\n- **Jibu:** x = **${formatNumberClean(x)}**`,
+          fr: `**Résolution étape par étape :**\n1. ${step1}\n2. Divisez par ${a} : x = ${formatNumberClean(c - b)} ÷ ${a}\n- **Réponse finale :** x = **${formatNumberClean(x)}**`,
+        };
+        return { answer: msg[lang], sources: [], engine: 'self-local' };
+      }
+    }
+  }
+
+  // C. Mean / Average / Sum of numbers
+  const statMatch = q.match(
+    /^(?:calculate|find|what is|compute|bara|hesabu|calcule)?\s*(?:the\s+)?(average|mean|sum|total|impuzandengo|igiteranyo)\s+(?:of|ya|de)\s+([0-9.,\s+-]+)$/i
+  );
+  if (statMatch) {
+    const nums = statMatch[2]
+      .split(/[\s,;]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n));
+    if (nums.length >= 2) {
+      const sum = nums.reduce((acc, n) => acc + n, 0);
+      const isAvg = /^(average|mean|impuzandengo)$/i.test(statMatch[1]);
+      if (isAvg) {
+        const avg = sum / nums.length;
+        return {
+          answer:
+            `**Step-by-Step Calculation:**\n` +
+            `1. Sum of ${nums.length} numbers: ${nums.join(' + ')} = **${formatNumberClean(sum)}**\n` +
+            `2. Divide by count (${nums.length}): ${formatNumberClean(sum)} ÷ ${nums.length}\n` +
+            `- **Average (Mean):** **${formatNumberClean(avg)}**`,
+          sources: [],
+          engine: 'self-local',
+        };
+      }
+      return {
+        answer: `**Calculation:** ${nums.join(' + ')} = **${formatNumberClean(sum)}**`,
+        sources: [],
+        engine: 'self-local',
+      };
+    }
+  }
+
+  // D. Percentage change from X to Y
+  const pctChangeMatch = q.match(
+    /(?:percentage|percent)\s+(increase|decrease|change)\s+from\s+(-?\d+(?:\.\d+)?)\s+to\s+(-?\d+(?:\.\d+)?)/i
+  );
+  if (pctChangeMatch) {
+    const fromVal = Number(pctChangeMatch[2]);
+    const toVal = Number(pctChangeMatch[3]);
+    if (fromVal !== 0 && Number.isFinite(fromVal) && Number.isFinite(toVal)) {
+      const diff = toVal - fromVal;
+      const pct = (diff / Math.abs(fromVal)) * 100;
+      const kind = diff >= 0 ? 'increase' : 'decrease';
+      return {
+        answer:
+          `**Step-by-Step Percentage Change:**\n` +
+          `1. Difference: ${formatNumberClean(toVal)} - ${formatNumberClean(fromVal)} = **${formatNumberClean(diff)}**\n` +
+          `2. Formula: (${formatNumberClean(Math.abs(diff))} ÷ ${formatNumberClean(Math.abs(fromVal))}) × 100%\n` +
+          `- **Result:** **${formatNumberClean(Math.abs(pct))}% ${kind}**`,
+        sources: [],
+        engine: 'self-local',
+      };
+    }
+  }
+
+  // E. Geometry calculations (Triangle, Rectangle, Circle)
+  const triMatch = q.match(
+    /area\s+of\s+(?:a\s+)?triangle\s+(?:with\s+)?base\s+(\d+(?:\.\d+)?)\s*(?:cm|m|km)?\s*(?:and|,)\s*height\s+(\d+(?:\.\d+)?)/i
+  );
+  if (triMatch) {
+    const base = Number(triMatch[1]);
+    const height = Number(triMatch[2]);
+    const area = 0.5 * base * height;
+    return {
+      answer:
+        `**Triangle Area Calculation:**\n` +
+        `1. Formula: Area = ½ × base × height\n` +
+        `2. Calculation: 0.5 × ${base} × ${height}\n` +
+        `- **Result:** **${formatNumberClean(area)} square units**`,
+      sources: [],
+      engine: 'self-local',
+    };
+  }
+
+  const rectMatch = q.match(
+    /(area|perimeter)\s+of\s+(?:a\s+)?rectangle\s+(?:with\s+)?length\s+(\d+(?:\.\d+)?)\s*(?:cm|m|km)?\s*(?:and|,)\s*width\s+(\d+(?:\.\d+)?)/i
+  );
+  if (rectMatch) {
+    const kind = rectMatch[1].toLowerCase();
+    const len = Number(rectMatch[2]);
+    const wid = Number(rectMatch[3]);
+    if (kind === 'area') {
+      return {
+        answer:
+          `**Rectangle Area Calculation:**\n` +
+          `1. Formula: Area = length × width\n` +
+          `2. Calculation: ${len} × ${wid}\n` +
+          `- **Result:** **${formatNumberClean(len * wid)} square units**`,
+        sources: [],
+        engine: 'self-local',
+      };
+    }
+    return {
+      answer:
+        `**Rectangle Perimeter Calculation:**\n` +
+        `1. Formula: Perimeter = 2 × (length + width)\n` +
+        `2. Calculation: 2 × (${len} + ${wid})\n` +
+        `- **Result:** **${formatNumberClean(2 * (len + wid))} units**`,
+      sources: [],
+      engine: 'self-local',
+    };
+  }
+
+  const circleMatch = q.match(
+    /(area|circumference)\s+of\s+(?:a\s+)?circle\s+(?:with\s+)?radius\s+(\d+(?:\.\d+)?)/i
+  );
+  if (circleMatch) {
+    const kind = circleMatch[1].toLowerCase();
+    const r = Number(circleMatch[2]);
+    if (kind === 'area') {
+      const area = Math.PI * r * r;
+      return {
+        answer:
+          `**Circle Area Calculation:**\n` +
+          `1. Formula: Area = π × r²\n` +
+          `2. Calculation: 3.14159 × ${r}² = 3.14159 × ${formatNumberClean(r * r)}\n` +
+          `- **Result:** **${formatNumberClean(Math.round(area * 10000) / 10000)} square units**`,
+        sources: [],
+        engine: 'self-local',
+      };
+    }
+    const circ = 2 * Math.PI * r;
+    return {
+      answer:
+        `**Circle Circumference Calculation:**\n` +
+        `1. Formula: C = 2 × π × r\n` +
+        `2. Calculation: 2 × 3.14159 × ${r}\n` +
+        `- **Result:** **${formatNumberClean(Math.round(circ * 10000) / 10000)} units**`,
+      sources: [],
+      engine: 'self-local',
+    };
+  }
+
+  // F. Simple interest calculation
+  const siMatch = q.match(
+    /simple\s+interest\s+(?:on\s+|for\s+)?(\d+(?:,\d{3})*(?:\.\d+)?)\s+(?:at\s+)?(\d+(?:\.\d+)?)\s*%\s+(?:for\s+)?(\d+(?:\.\d+)?)\s*years?/i
+  );
+  if (siMatch) {
+    const P = Number(siMatch[1].replace(/,/g, ''));
+    const R = Number(siMatch[2]);
+    const T = Number(siMatch[3]);
+    const si = (P * R * T) / 100;
+    return {
+      answer:
+        `**Simple Interest Calculation:**\n` +
+        `1. Formula: SI = (P × R × T) ÷ 100\n` +
+        `2. Calculation: (${formatNumberClean(P)} × ${R} × ${T}) ÷ 100\n` +
+        `- **Simple Interest:** **${formatNumberClean(si)}**\n` +
+        `- **Total Amount:** **${formatNumberClean(P + si)}**`,
+      sources: [],
+      engine: 'self-local',
+    };
+  }
+
+  // G. Agronomy Plant Population Calculation (spacing R cm x P cm or m in N ha)
+  const spacingMatch = q.match(
+    /(?:plant\s+population|number\s+of\s+plants|how\s+many\s+plants|seedlings)[\s\S]*?(\d+(?:\.\d+)?)\s*(cm|m)\s*(?:x|×|by|\*)\s*(\d+(?:\.\d+)?)\s*(cm|m)(?:[\s\S]*?(?:in|for|per)\s+(\d+(?:\.\d+)?)\s*(?:ha|hectares?))?/i
+  );
+  if (spacingMatch) {
+    const rVal = Number(spacingMatch[1]) * (spacingMatch[2].toLowerCase() === 'cm' ? 0.01 : 1);
+    const pVal = Number(spacingMatch[3]) * (spacingMatch[4].toLowerCase() === 'cm' ? 0.01 : 1);
+    const haCount = spacingMatch[5] ? Number(spacingMatch[5]) : 1;
+    if (rVal > 0 && pVal > 0 && haCount > 0) {
+      const areaM2 = haCount * 10_000;
+      const pop = Math.round(areaM2 / (rVal * pVal));
+      return {
+        answer:
+          `**Agronomy Plant Population Calculation:**\n` +
+          `1. Area: ${haCount} ha = **${formatNumberClean(areaM2)} m²**\n` +
+          `2. Spacing per plant: ${rVal} m × ${pVal} m = **${formatNumberClean(rVal * pVal)} m²**\n` +
+          `3. Formula: Plant Population = Area ÷ Spacing Area = ${formatNumberClean(areaM2)} ÷ ${formatNumberClean(rVal * pVal)}\n` +
+          `- **Result:** **${formatNumberClean(pop)} plants**`,
+        sources: [],
+        engine: 'self-local',
+      };
+    }
+  }
+
+  return null;
+}
+
 function tryInstantLocalAnswer(query: string, lang: AppLanguage): SelfEngineResult | null {
   const q = query.trim();
   const lower = q.toLowerCase().replace(/[!?.,]+$/g, '').trim();
@@ -502,15 +810,29 @@ function tryInstantLocalAnswer(query: string, lang: AppLanguage): SelfEngineResu
   const unitConv = tryUnitConversion(q, lang);
   if (unitConv) return unitConv;
 
-  // 2. Math expressions (deterministic recursive-descent parser)
+  // 2. Structured equations, geometry, statistics, agronomy calculations
+  const structuredCalc = tryStructuredCalculation(q, lang);
+  if (structuredCalc) return structuredCalc;
+
+  // 3. Math expressions (deterministic recursive-descent parser with clear steps when applicable)
   const mathResult = evaluateSafeMath(q);
   if (mathResult !== null) {
     const formatted = formatNumberClean(mathResult);
+    const cleanedExpr = normalizeKinyarwandaMath(q)
+      .trim()
+      .replace(/^(?:can you\s+|please\s+|could you\s+|tell me\s+)+/i, '')
+      .replace(/^(?:what\s+is|calculate|compute|solve|eval|evaluate|find\s+(?:the\s+)?value\s+of|combien\s+fait|combien\s+font|calcule|hesabu|ni\s+angahe|bara)\s+/i, '')
+      .replace(/\s*(?:ni\s+angahe|what\s+is|please|merci|murakoze|asante|[=?])+$/gi, '')
+      .trim();
+    const showFormulaStep =
+      cleanedExpr.length > 0 &&
+      cleanedExpr.length <= 60 &&
+      /[+\-*/^%()]/.test(cleanedExpr);
     const answers: Record<AppLanguage, string> = {
-      en: `**Result:** ${formatted}`,
-      rw: `**Igisubizo:** ${formatted}`,
-      sw: `**Jibu:** ${formatted}`,
-      fr: `**Résultat :** ${formatted}`,
+      en: showFormulaStep ? `**Calculation:** ${cleanedExpr} = **${formatted}**` : `**Result:** ${formatted}`,
+      rw: showFormulaStep ? `**Imibare:** ${cleanedExpr} = **${formatted}**` : `**Igisubizo:** ${formatted}`,
+      sw: showFormulaStep ? `**Hesabu:** ${cleanedExpr} = **${formatted}**` : `**Jibu:** ${formatted}`,
+      fr: showFormulaStep ? `**Calcul :** ${cleanedExpr} = **${formatted}**` : `**Résultat :** ${formatted}`,
     };
     return { answer: answers[lang], sources: [], engine: 'self-local' };
   }

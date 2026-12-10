@@ -404,16 +404,16 @@ export async function streamMetaAiQuestion({
   const startStatus: Record<AppLanguage, string> = {
     en: hasImage
       ? 'Inspecting uploaded image & searching trusted sources...'
-      : 'Searching Google & 10+ websites...',
+      : 'Searching Google, RAB, NAEB, MINAGRI, gov.rw, .ac.rw & 10+ websites...',
     rw: hasImage
       ? 'Ndasuzuma ifoto yawe n’imbuga zizewe...'
-      : 'Ndashakisha kuri Google n’imbuga zirenga 10...',
+      : 'Ndashakisha kuri Google, RAB, NAEB, MINAGRI, gov.rw, .ac.rw n’imbuga zirenga 10...',
     sw: hasImage
       ? 'Ninachambua picha uliyopakia na vyanzo vinavyoaminika...'
-      : 'Ninatafuta kwenye Google na tovuti zaidi ya 10...',
+      : 'Ninatafuta kwenye Google, RAB, NAEB, MINAGRI, gov.rw na tovuti zaidi ya 10...',
     fr: hasImage
       ? 'Analyse de votre image et recherche sur des sources fiables...'
-      : 'Recherche sur Google et plus de 10 sites web...',
+      : 'Recherche sur Google, RAB, NAEB, MINAGRI, gov.rw et plus de 10 sites web...',
   };
   onStatus?.(startStatus[language] || startStatus.en);
 

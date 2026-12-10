@@ -117,7 +117,8 @@ function saveCachedMetaAiAnswer(
   sources: MetaAiSource[],
   media?: MetaAiMediaPayload
 ): void {
-  if (!userId.trim() || !answer.trim()) return;
+  const hasMedia = Boolean((media?.images && media.images.length > 0) || media?.mapData);
+  if (!userId.trim() || (!answer.trim() && !hasMedia)) return;
   const entry: ClientCacheEntry = {
     answer: answer.trim(),
     sources,
@@ -210,7 +211,14 @@ export function loadMetaAiHistory(userId: string): MetaAiEntry[] {
 export function saveMetaAiHistory(entries: MetaAiEntry[], userId: string): void {
   if (typeof window === 'undefined' || !userId?.trim()) return;
   const clean = entries
-    .filter((item) => !item.isStreaming || item.text.trim().length > 0 || Boolean(item.userImageUrl))
+    .filter(
+      (item) =>
+        !item.isStreaming ||
+        item.text.trim().length > 0 ||
+        Boolean(item.userImageUrl) ||
+        Boolean(item.images?.length) ||
+        Boolean(item.mapData)
+    )
     .slice(-40)
     .map((item) => ({ ...item, isStreaming: false }));
   try {
@@ -324,7 +332,7 @@ async function fetchCompactMetaAi({
       const images: MetaAiImage[] | undefined = Array.isArray(data.images) ? data.images : undefined;
       const mapData: MetaAiMapLocation | null | undefined =
         data.mapData && typeof data.mapData.lat === 'number' ? data.mapData : undefined;
-      if (!answer) {
+      if (!answer && (!images || images.length === 0) && !mapData) {
         throw new Error(data.error || 'No answer returned.');
       }
 
@@ -548,11 +556,13 @@ export async function streamMetaAiQuestion({
         images: Array.isArray(data.images) ? data.images : undefined,
         mapData: data.mapData && typeof data.mapData.lat === 'number' ? data.mapData : undefined,
       };
-      if (!answer) throw new Error(data.error || 'No answer returned.');
+      if (!answer && (!media.images || media.images.length === 0) && !media.mapData) {
+        throw new Error(data.error || 'No answer returned.');
+      }
       if (canUseCache) saveCachedMetaAiAnswer(safeUserId, cacheKey, answer, sources, media);
       await waitMinVerifyWindow();
       if (signal?.aborted) return;
-      onChunk(answer, answer);
+      if (answer) onChunk(answer, answer);
       onDone(answer, sources, media);
       return;
     }
@@ -596,7 +606,8 @@ export async function streamMetaAiQuestion({
           images: Array.isArray(evt.images) ? evt.images : undefined,
           mapData: evt.mapData && typeof evt.mapData.lat === 'number' ? evt.mapData : undefined,
         };
-        if (finalAnswer && canUseCache) {
+        const hasMedia = Boolean((media.images && media.images.length > 0) || media.mapData);
+        if ((finalAnswer || hasMedia) && canUseCache) {
           saveCachedMetaAiAnswer(safeUserId, cacheKey, finalAnswer, sources, media);
         }
         onDone(finalAnswer, sources, media);

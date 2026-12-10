@@ -13,8 +13,10 @@ import {
 } from './metaAiWebAndRw';
 import {
   gatherPicturesAndMapContext,
+  isPictureOnlyRequest,
   MetaAiImage,
   MetaAiMapLocation,
+  wantsExplicitPictures,
 } from './metaAiMediaAndMaps';
 
 export interface SelfEngineSource {
@@ -35,10 +37,10 @@ export function isElieChatCoFounderQuestion(query: string): boolean {
   const q = query.trim();
   if (!q) return false;
   return (
-    /\b(co-?founder|founder|creator|created|founded|started|built|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|aliyeanzisha|co-?fondateur|fondateur)\b[\s\S]*\b(elie\s*chat|eliechat(?:\/app)?|this\s+(?:eliechat|app|chat|platform)|the\s+(?:app|chat)|iyi\s+(?:app|chat)|uru\s+rubuga)\b/i.test(
+    /\b(co[\s-]?founder|founder|creator|created|founded|started|built|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|aliyeanzisha|co[\s-]?fondateur|fondateur)\b[\s\S]*\b(elie\s*chat(?:\s+app)?|eliechat(?:\/app)?|this\s+(?:eliechat|app|application|chat|platform)|the\s+(?:app|application|chat)|iyi\s+(?:app|chat)|uru\s+rubuga)\b/i.test(
       q
     ) ||
-    /\b(elie\s*chat|eliechat(?:\/app)?|this\s+(?:eliechat|app|chat|platform))\b[\s\S]*\b(co-?founder|founder|creator|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|co-?fondateur|fondateur)\b/i.test(
+    /\b(elie\s*chat(?:\s+app)?|eliechat(?:\/app)?|this\s+(?:eliechat|app|application|chat|platform))\b[\s\S]*\b(co[\s-]?founder|founder|creator|owner|uwatangije|uwahanze|washinze|watangije|mwanzilishi|co[\s-]?fondateur|fondateur)\b/i.test(
       q
     )
   );
@@ -47,33 +49,29 @@ export function isElieChatCoFounderQuestion(query: string): boolean {
 export function getElieChatCoFounderAnswer(lang: AppLanguage): SelfEngineResult {
   const answers: Record<AppLanguage, string> = {
     en:
-      '**Verified Profile:**\n' +
       'The co-founder of **ElieChat** is **Elie MANIRAKIZA**.\n\n' +
-      '- **University & Program:** Rwandan student at **UR CAFF** studying **Crop Production (Y1)**\n' +
+      '- **University & Program:** Student at **UR CAFF** in **Crop Production (Y1)**\n' +
       '- **Date of Birth:** **25/07/2006**\n' +
-      '- **Birthplace / Origin:** **Rwanda, Nyagatare District, Tabagwe Sector**\n' +
-      '- **Secondary (A-Level):** Studied **MCB** at **Tabagwe**',
+      '- **Birthplace:** **Rwanda, Nyagatare District** (Tabagwe Sector)\n' +
+      '- **Secondary Education:** Studied **MCB** in secondary at **Tabagwe**',
     rw:
-      '**Umwirondoro Wemejwe:**\n' +
-      'Uwatangije (**co-founder**) iyi **ElieChat / App** ni **Elie MANIRAKIZA**.\n\n' +
-      '- **Kaminuza n’ishami:** Ni Umunyarwanda wiga muri **UR CAFF** mu ishami rya **Crop Production (Y1)**\n' +
+      'Uwatangije (**co-founder**) **ElieChat / iyi App** ni **Elie MANIRAKIZA**.\n\n' +
+      '- **Kaminuza n’ishami:** Ni umunyeshuri muri **UR CAFF** mu ishami rya **Crop Production (Y1)**\n' +
       '- **Itariki y’amavuko:** **25/07/2006**\n' +
-      '- **Aho yavukiye:** **Mu Rwanda, Akarere ka Nyagatare, Umurenge wa Tabagwe**\n' +
-      '- **Amashuri yisumbuye:** Yize **MCB** i **Tabagwe**',
+      '- **Aho yavukiye:** **Mu Rwanda, Akarere ka Nyagatare** (Umurenge wa Tabagwe)\n' +
+      '- **Amashuri yisumbuye:** Yize **MCB** mu mashuri yisumbuye i **Tabagwe**',
     sw:
-      '**Wasifu Uliothibitishwa:**\n' +
-      'Mwanzilishi mwenza (**co-founder**) wa **ElieChat / App** ni **Elie MANIRAKIZA**.\n\n' +
-      '- **Chuo na Masomo:** Mwanafunzi wa Rwanda katika **UR CAFF** akisomea **Crop Production (Y1)**\n' +
+      'Mwanzilishi mwenza (**co-founder**) wa **ElieChat / App hii** ni **Elie MANIRAKIZA**.\n\n' +
+      '- **Chuo na Masomo:** Mwanafunzi katika **UR CAFF** akisomea **Crop Production (Y1)**\n' +
       '- **Tarehe ya kuzaliwa:** **25/07/2006**\n' +
-      '- **Mahali alipozaliwa:** **Rwanda, Wilaya ya Nyagatare, Sekta ya Tabagwe**\n' +
-      '- **Sekondari:** Alisoma **MCB** huko **Tabagwe**',
+      '- **Mahali alipozaliwa:** **Rwanda, Wilaya ya Nyagatare** (Sekta ya Tabagwe)\n' +
+      '- **Sekondari:** Alisoma **MCB** katika shule ya sekondari **Tabagwe**',
     fr:
-      '**Profil vérifié :**\n' +
       'Le co-fondateur d’**ElieChat / cette application** est **Elie MANIRAKIZA**.\n\n' +
-      '- **Université & Filière :** Étudiant rwandais à l’**UR CAFF** en **Crop Production (Y1)**\n' +
+      '- **Université & Filière :** Étudiant à l’**UR CAFF** en **Crop Production (Y1)**\n' +
       '- **Date de naissance :** **25/07/2006**\n' +
-      '- **Origine :** **Rwanda, District de Nyagatare, Secteur de Tabagwe**\n' +
-      '- **Études secondaires :** A étudié **MCB** à **Tabagwe**',
+      '- **Lieu de naissance :** **Rwanda, District de Nyagatare** (Secteur de Tabagwe)\n' +
+      '- **Secondaire :** A étudié **MCB** au secondaire à **Tabagwe**',
   };
 
   return {
@@ -1270,14 +1268,14 @@ function extractCleanTopic(rawQuery: string, history: Array<{ role: string; text
   for (let pass = 0; pass < 3; pass++) {
     const next = topic
       .replace(
-        /^(?:can you\s+|please\s+|could you\s+|would you\s+|tell me\s+|explain\s+|search\s+|find\s+|list\s+\d*\s*(?:of\s+)?|name\s+\d*\s*(?:of\s+)?|give\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?|list|examples?)\s*(?:of|for)?\s*|show\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?)?\s*(?:of|for)?\s*|mention\s+\d*\s*|what is\s+|what are\s+|what was\s+|what were\s+|what does\s+|who is\s+|who was\s+|who are\s+|where is\s+|where are\s+|when was\s+|when did\s+|why is\s+|why does\s+|how does\s+|how do\s+|how to\s+|how many\s+|define\s+|definition of\s+|meaning of\s+|describe\s+|qu'est-ce que\s+|qui est\s+|où est\s+|parle-moi de\s+|explique\s+|ni iki\s+|ni nde\s+|sobanura\s+|mbwira ku\s+|rondora\s+|ni nini\s+|nani ni\s+|eleza\s+|nieleze kuhusu\s+|taja\s+|orodhesha\s+)/i,
+        /^(?:can you\s+|please\s+|could you\s+|would you\s+|tell me\s+|explain\s+|search\s+|find\s+|list\s+\d*\s*(?:ways|methods|steps|tips|examples|types|kinds|facts|reasons)?\s*(?:of|for|to|about)?\s*|name\s+\d*\s*(?:of\s+)?|give\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?|list|examples?)\s*(?:of|for)?\s*|show\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?)?\s*(?:of|for)?\s*|mention\s+\d*\s*|what is\s+|what are\s+|what was\s+|what were\s+|what does\s+|who is\s+|who was\s+|who are\s+|where is\s+|where are\s+|when was\s+|when did\s+|why is\s+|why does\s+|how does\s+|how do\s+|how to\s+|how many\s+|define\s+|definition of\s+|meaning of\s+|describe\s+|qu'est-ce que\s+|qui est\s+|où est\s+|parle-moi de\s+|explique\s+|ni iki\s+|ni nde\s+|sobanura\s+|mbwira ku\s+|rondora\s+|ni nini\s+|nani ni\s+|eleza\s+|nieleze kuhusu\s+|taja\s+|orodhesha\s+)/i,
         ''
       )
       .replace(
         /\s+(?:ni\s+nini|ni\s+iki|ni\s+nde|ni\s+mji\s+gani|c'est\s+quoi|qu'est-ce\s+que\s+c'est|what\s+is\s+it|mean|meaning|definition|explained|please)$/i,
         ''
       )
-      .replace(/^(?:the|a|an|le|la|les|l'|un|une|des|about|kuhusu|ku)\s+/i, '')
+      .replace(/^(?:the|a|an|le|la|les|l'|un|une|des|about|kuhusu|ku|to)\s+/i, '')
       .trim();
     if (next === topic) break;
     topic = next;
@@ -1544,6 +1542,37 @@ export async function answerWithMetaAiSelfEngine(params: {
     }
   }
 
+  // 1b. Picture-only requests: return relevant images + Google Map (if place/map) WITHOUT extra prose
+  if (allowWebSearch && (isPictureOnlyRequest(query) || isPictureOnlyRequest(searchQuery))) {
+    const picMedia = preFetchedMedia || (await gatherPicturesAndMapContext(searchQuery, { lowBandwidth }));
+    if (picMedia.images.length > 0 || picMedia.mapData) {
+      const picSources: SelfEngineSource[] = [];
+      const seenPicUris = new Set<string>();
+      if (picMedia.mapData?.googleMapsUri) {
+        seenPicUris.add(picMedia.mapData.googleMapsUri);
+        picSources.push({
+          title: `Google Maps · ${picMedia.mapData.name}`,
+          uri: picMedia.mapData.googleMapsUri,
+        });
+      }
+      for (const img of picMedia.images) {
+        const uri = img.sourceUrl || img.url;
+        if (uri && !seenPicUris.has(uri)) {
+          seenPicUris.add(uri);
+          picSources.push({ title: img.sourceName || img.title, uri });
+        }
+      }
+      return {
+        answer: '',
+        sources: picSources,
+        engine: 'self-knowledge',
+        effectiveLanguage: effectiveLang,
+        ...(picMedia.images.length > 0 ? { images: picMedia.images } : {}),
+        ...(picMedia.mapData ? { mapData: picMedia.mapData } : {}),
+      };
+    }
+  }
+
   // 2. Direct website URL reading if user included a link in their question
   const pastedUrls = allowWebSearch ? extractUrlsFromText(query) : [];
   const effectiveSearchQuery =
@@ -1680,10 +1709,12 @@ export async function answerWithMetaAiSelfEngine(params: {
 
   const topicCoreWords = extractQueryKeywords(`${topic} ${searchQuery}`).filter(
     (w) =>
+      !/^\d+$/.test(w) &&
       ![
         'list', 'explain', 'give', 'show', 'image', 'images', 'picture', 'pictures',
         'photo', 'photos', 'please', 'name', 'examples', 'types', 'kinds',
-        'using', 'google', 'maps', 'map',
+        'ways', 'way', 'methods', 'method', 'steps', 'step', 'tips', 'tip',
+        'using', 'google', 'maps', 'map', 'control', 'treat', 'manage', 'prevent',
       ].includes(w)
   );
   const wantsListFormat =
@@ -1724,7 +1755,8 @@ export async function answerWithMetaAiSelfEngine(params: {
   let englishWiki: WikiHit[] = [];
   if (!hasStrongNonWikiAnswer || wantsListFormat || nonWikiWebHits.length < 5) {
     const fallbackEntityTopic = topic
-      .replace(/^(?:districts?|sectors?|provinces?|cities?|towns?|regions?|states?|countries?|capital|population|symptoms?|causes?|benefits?|steps?|types?|examples?)\s+(?:of|in)\s+/i, '')
+      .replace(/^(?:control|treat|treatment|manage|management|prevent|prevention|grow|growing|care)\s+(?:of|for)?\s*/i, '')
+      .replace(/^(?:districts?|sectors?|provinces?|cities?|towns?|regions?|states?|countries?|capital|population|symptoms?|causes?|benefits?|steps?|types?|examples?|ways?)\s+(?:of|in|to)\s+/i, '')
       .trim();
     const wikiQueryTopic =
       fallbackEntityTopic.length >= 4 && fallbackEntityTopic !== topic
@@ -1908,19 +1940,41 @@ export async function answerWithMetaAiSelfEngine(params: {
 
     const baseVerifiedText = deepExtract || primaryHit.snippet;
     const formattedList = extractListAnswerFromText(baseVerifiedText);
+    const wantsExplainOnly =
+      !wantsListFormat &&
+      /\b(explain|how does|how do|why does|why is|what is|describe|sobanura|eleza|explique|pourquoi)\b/i.test(
+        `${query} ${searchQuery}`
+      );
+    const cleanLeadTitle = primaryHit.title.split(/\s*[|–—]\s*/)[0].trim();
     let analysisBody = distinctInsights.map((i) => `- **${i.domain}:** ${i.text}`).join('\n');
     let verifiedBody = formattedList
-      ? `**${primaryHit.title}** (${primaryHit.domain})\n${formattedList}`
-      : `**${primaryHit.title}** (${primaryHit.domain})\n${baseVerifiedText}`;
+      ? formattedList
+      : wantsExplainOnly
+        ? `**${cleanLeadTitle}**\n${baseVerifiedText}`
+        : `**${primaryHit.title}** (${primaryHit.domain})\n${baseVerifiedText}`;
 
-    if (wantsListFormat && !formattedList && distinctInsights.length >= 2) {
-      const listBullets = [
-        `1. ${primaryHit.snippet}`,
-        ...distinctInsights
-          .map((i, idx) => `${idx + 2}. **${i.domain}:** ${i.text}`)
-          .slice(0, requestedListCount > 1 ? requestedListCount - 1 : 4),
-      ];
-      verifiedBody = `**${primaryHit.title}** (${primaryHit.domain})\n${listBullets.join('\n')}`;
+    if (wantsListFormat && !formattedList) {
+      const sentenceCandidates = [baseVerifiedText, ...distinctInsights.map((i) => i.text)]
+        .join('. ')
+        .split(/(?<=[.!?])\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 25 && s.length <= 220 && matchesQuestionTopic(s));
+      const uniqueItems = Array.from(new Set(sentenceCandidates));
+      if (uniqueItems.length >= 2) {
+        const limit = requestedListCount > 0 ? requestedListCount : 5;
+        verifiedBody = uniqueItems
+          .slice(0, limit)
+          .map((item, idx) => `${idx + 1}. ${item}`)
+          .join('\n');
+      } else if (distinctInsights.length >= 1) {
+        const listBullets = [
+          `1. ${primaryHit.snippet}`,
+          ...distinctInsights
+            .map((i, idx) => `${idx + 2}. ${i.text}`)
+            .slice(0, requestedListCount > 1 ? requestedListCount - 1 : 4),
+        ];
+        verifiedBody = listBullets.join('\n');
+      }
     }
 
     if (effectiveLang !== 'en') {
@@ -1930,19 +1984,28 @@ export async function answerWithMetaAiSelfEngine(params: {
       verifiedBody = await translateAnswerToLanguage(verifiedBody, effectiveLang, 'en');
     }
 
-    const blocks: string[] = [];
-    if (analysisBody) {
-      blocks.push(`${analysisHeadings[effectiveLang]}\n${analysisBody}`);
-    }
     if (mediaCtx.mapData) {
       addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
     }
-    blocks.push(`${answerHeadings[effectiveLang]}\n${verifiedBody}`);
-    const totalCount = Math.max(sources.length, multiWeb.distinctDomainsCount);
-    blocks.push(formatCountFooter(effectiveLang, totalCount));
+
+    let finalAnswerText = '';
+    if (wantsListFormat) {
+      finalAnswerText = verifiedBody;
+    } else if (wantsExplainOnly) {
+      finalAnswerText = verifiedBody;
+    } else {
+      const blocks: string[] = [];
+      if (analysisBody) {
+        blocks.push(`${analysisHeadings[effectiveLang]}\n${analysisBody}`);
+      }
+      blocks.push(`${answerHeadings[effectiveLang]}\n${verifiedBody}`);
+      const totalCount = Math.max(sources.length, multiWeb.distinctDomainsCount);
+      blocks.push(formatCountFooter(effectiveLang, totalCount));
+      finalAnswerText = blocks.join('\n\n');
+    }
 
     return {
-      answer: blocks.join('\n\n'),
+      answer: finalAnswerText,
       sources,
       engine: 'self-knowledge',
       effectiveLanguage: effectiveLang,
@@ -1998,10 +2061,30 @@ export async function answerWithMetaAiSelfEngine(params: {
       .trim()
       .slice(0, 1100);
     const extractedList = wikiListReady || extractListAnswerFromText(cleanWikiProse);
+    const wantsExplainOnly =
+      !wantsListFormat &&
+      /\b(explain|how does|how do|why does|why is|what is|describe|sobanura|eleza|explique|pourquoi)\b/i.test(
+        `${query} ${searchQuery}`
+      );
+
+    let listBodyFromWiki = extractedList;
+    if (wantsListFormat && !listBodyFromWiki) {
+      const wikiSentences = cleanWikiProse
+        .split(/(?<=[.!?])\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 25 && s.length <= 220);
+      if (wikiSentences.length >= 2) {
+        const limit = requestedListCount > 0 ? requestedListCount : 5;
+        listBodyFromWiki = wikiSentences
+          .slice(0, limit)
+          .map((s, idx) => `${idx + 1}. ${s}`)
+          .join('\n');
+      }
+    }
 
     let analysisBody = crossSitePoints.join('\n');
-    let verifiedBody = extractedList
-      ? `**${topWiki.title}**\n${extractedList}`
+    let verifiedBody = listBodyFromWiki
+      ? listBodyFromWiki
       : `**${topWiki.title}**\n${cleanWikiProse}`;
 
     if (effectiveLang !== 'en') {
@@ -2020,15 +2103,23 @@ export async function answerWithMetaAiSelfEngine(params: {
       addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
     }
 
-    const blocks: string[] = [];
-    if (analysisBody) {
-      blocks.push(`${analysisHeadings[effectiveLang]}\n${analysisBody}`);
+    let finalWikiAnswer = '';
+    if (wantsListFormat && listBodyFromWiki) {
+      finalWikiAnswer = verifiedBody;
+    } else if (wantsExplainOnly) {
+      finalWikiAnswer = verifiedBody;
+    } else {
+      const blocks: string[] = [];
+      if (analysisBody) {
+        blocks.push(`${analysisHeadings[effectiveLang]}\n${analysisBody}`);
+      }
+      blocks.push(`${answerHeadings[effectiveLang]}\n${verifiedBody}`);
+      blocks.push(formatCountFooter(effectiveLang, Math.max(sources.length, multiWeb.distinctDomainsCount)));
+      finalWikiAnswer = blocks.join('\n\n');
     }
-    blocks.push(`${answerHeadings[effectiveLang]}\n${verifiedBody}`);
-    blocks.push(formatCountFooter(effectiveLang, Math.max(sources.length, multiWeb.distinctDomainsCount)));
 
     return {
-      answer: blocks.join('\n\n'),
+      answer: finalWikiAnswer,
       sources,
       engine: 'self-knowledge',
       effectiveLanguage: effectiveLang,
@@ -2072,7 +2163,7 @@ export async function answerWithMetaAiSelfEngine(params: {
     }
   }
 
-  if (mediaCtx.mapData || mediaCtx.images.length > 0) {
+  if (mediaCtx.mapData || (wantsExplicitPictures(query) && mediaCtx.images.length > 0)) {
     if (mediaCtx.mapData) {
       addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
     }

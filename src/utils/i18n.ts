@@ -159,6 +159,7 @@ export interface TranslationStrings {
   metaAiStreaming: string;
   metaAiVerifyingWeb: string;
   metaAiPrivateBadge: string;
+  metaAiUploadImageLabel: string;
   metaAiSuggestions: string[];
 }
 
@@ -267,7 +268,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiSubtitle: 'Find verified information, summaries & answers in your language',
     metaAiWelcomeTitle: 'Ask Meta AI anything',
     metaAiWelcomeBody: 'Search up-to-date facts, explanations, news, study help, or local information. Answers appear in your selected language.',
-    metaAiPlaceholder: 'Ask Meta AI to find information...',
+    metaAiPlaceholder: 'Ask Meta AI a question or upload an image...',
     metaAiAskBtn: 'Ask',
     metaAiSearching: 'Searching information...',
     metaAiSources: 'Sources',
@@ -285,6 +286,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiStreaming: 'Searching Google & 10+ websites...',
     metaAiVerifyingWeb: 'Analyzing & verifying facts across 10+ websites...',
     metaAiPrivateBadge: 'Private · Only you',
+    metaAiUploadImageLabel: 'Upload',
     metaAiSuggestions: [
       'Latest global tech & science news today',
       'What are the top universities in Rwanda & East Africa?',
@@ -397,7 +399,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiSubtitle: 'Shaka amakuru yizewe n’ibisubizo mu Kinyarwanda',
     metaAiWelcomeTitle: 'Baza Meta AI ikibazo cyose',
     metaAiWelcomeBody: 'Shakisha amakuru agezweho, ubusobanuro, amasomo, cyangwa amakuru yo hirya no hino ku isi mu Kinyarwanda.',
-    metaAiPlaceholder: 'Baza Meta AI gushaka amakuru...',
+    metaAiPlaceholder: 'Baza Meta AI ikibazo cyangwa wohereze ifoto...',
     metaAiAskBtn: 'Baza',
     metaAiSearching: 'Ndacyashakisha amakuru...',
     metaAiSources: 'Inkomoko y’amakuru',
@@ -415,6 +417,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiStreaming: 'Ndashakisha kuri Google n’imbuga zirenga 10...',
     metaAiVerifyingWeb: 'Ndasuzuma kandi nsesengura ku mbuga zirenga 10...',
     metaAiPrivateBadge: 'Ibanga · Wowe wenyine',
+    metaAiUploadImageLabel: 'Ifoto',
     metaAiSuggestions: [
       'Amakuru mashya y’ikoranabuhanga ku isi uyu munsi',
       'Za kaminuza zikomeye mu Rwanda no muri Afurika y’Iburasirazuba',
@@ -527,7 +530,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiSubtitle: 'Pata taarifa sahihi, muhtasari na majibu kwa Kiswahili',
     metaAiWelcomeTitle: 'Uliza Meta AI chochote',
     metaAiWelcomeBody: 'Tafuta habari mpya, maelezo ya masomo, sayansi, biashara au taarifa za eneo lako kwa Kiswahili.',
-    metaAiPlaceholder: 'Uliza Meta AI kutafuta taarifa...',
+    metaAiPlaceholder: 'Uliza Meta AI swali au pakia picha...',
     metaAiAskBtn: 'Uliza',
     metaAiSearching: 'Inatafuta taarifa...',
     metaAiSources: 'Vyanzo vya taarifa',
@@ -545,6 +548,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiStreaming: 'Inakagua Google na tovuti zaidi ya 10...',
     metaAiVerifyingWeb: 'Inachambua na kuhakiki taarifa kutoka tovuti zaidi ya 10...',
     metaAiPrivateBadge: 'Faragha · Wewe tu',
+    metaAiUploadImageLabel: 'Picha',
     metaAiSuggestions: [
       'Habari mpya za teknolojia na sayansi duniani leo',
       'Vyuo vikuu bora Afrika Mashariki na Rwanda',
@@ -657,7 +661,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiSubtitle: 'Trouvez des informations vérifiées et des réponses en français',
     metaAiWelcomeTitle: 'Demandez n’importe quoi à Meta AI',
     metaAiWelcomeBody: 'Recherchez des faits récents, des explications, l’actualité ou de l’aide pour vos études en français.',
-    metaAiPlaceholder: 'Demandez à Meta AI de chercher une info...',
+    metaAiPlaceholder: 'Posez une question à Meta AI ou importez une image...',
     metaAiAskBtn: 'Chercher',
     metaAiSearching: 'Recherche en cours...',
     metaAiSources: 'Sources',
@@ -675,6 +679,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     metaAiStreaming: 'Recherche sur Google et plus de 10 sites web...',
     metaAiVerifyingWeb: 'Analyse et vérification sur plus de 10 sites web...',
     metaAiPrivateBadge: 'Privé · Vous seul',
+    metaAiUploadImageLabel: 'Image',
     metaAiSuggestions: [
       'Dernières actualités tech et scientifiques aujourd’hui',
       'Meilleures universités au Rwanda et en Afrique de l’Est',

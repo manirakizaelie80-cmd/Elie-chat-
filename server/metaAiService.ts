@@ -18,6 +18,7 @@ import {
 } from '../src/utils/metaAiWebAndRw';
 import {
   gatherPicturesAndMapContext,
+  isPictureOnlyRequest,
   MetaAiImage,
   MetaAiMapLocation,
   wantsExplicitPictures,
@@ -88,7 +89,8 @@ function getCachedAiResponse(key: string): CachedAiResponse | null {
 }
 
 function setCachedAiResponse(key: string, value: Omit<CachedAiResponse, 'cachedAt'>): void {
-  if (!value.answer.trim()) return;
+  const hasMedia = Boolean((value.images && value.images.length > 0) || value.mapData);
+  if (!value.answer.trim() && !hasMedia) return;
   if (aiResponseCache.size >= AI_CACHE_MAX_ENTRIES) {
     const oldestKey = aiResponseCache.keys().next().value;
     if (oldestKey) aiResponseCache.delete(oldestKey);
@@ -176,6 +178,7 @@ function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
   let bitDepth = 8;
   let colorType = 2;
   const idatParts: Buffer[] = [];
+  let plteBuf: Buffer | null = null;
 
   while (offset + 8 <= buf.length) {
     const len = buf.readUInt32BE(offset);
@@ -188,6 +191,8 @@ function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
       height = buf.readUInt32BE(dataStart + 4);
       bitDepth = buf[dataStart + 8];
       colorType = buf[dataStart + 9];
+    } else if (type === 'PLTE') {
+      plteBuf = buf.subarray(dataStart, dataEnd);
     } else if (type === 'IDAT') {
       idatParts.push(buf.subarray(dataStart, dataEnd));
     } else if (type === 'IEND') {
@@ -208,7 +213,8 @@ function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
     !height ||
     width * height > 2_500_000 ||
     bitDepth !== 8 ||
-    ![0, 2, 4, 6].includes(colorType) ||
+    ![0, 2, 3, 4, 6].includes(colorType) ||
+    (colorType === 3 && !plteBuf) ||
     idatParts.length === 0
   ) {
     return baseStats;
@@ -243,7 +249,7 @@ function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
 
     for (let y = 0; y < height; y++) {
       const rowStart = y * (stride + 1);
-      if (rowStart + stride >= raw.length) break;
+      if (rowStart + stride + 1 > raw.length) break;
       const filterType = raw[rowStart];
       for (let i = 0; i < stride; i++) {
         const x = raw[rowStart + 1 + i];
@@ -261,10 +267,22 @@ function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
       if (y % yStep === 0) {
         for (let x = 0; x < width; x += xStep) {
           const px = x * channels;
-          const r = curRow[px];
-          const g = channels >= 3 ? curRow[px + 1] : r;
-          const b = channels >= 3 ? curRow[px + 2] : r;
-          const a = channels === 4 ? curRow[px + 3] : channels === 2 ? curRow[px + 1] : 255;
+          let r: number;
+          let g: number;
+          let b: number;
+          let a = 255;
+          if (colorType === 3 && plteBuf) {
+            const idx = curRow[px] * 3;
+            if (idx + 2 >= plteBuf.length) continue;
+            r = plteBuf[idx];
+            g = plteBuf[idx + 1];
+            b = plteBuf[idx + 2];
+          } else {
+            r = curRow[px];
+            g = channels >= 3 ? curRow[px + 1] : r;
+            b = channels >= 3 ? curRow[px + 2] : r;
+            a = channels === 4 ? curRow[px + 3] : channels === 2 ? curRow[px + 1] : 255;
+          }
           if (a < 32) continue;
 
           sumR += r;
@@ -465,11 +483,19 @@ async function answerUploadedImageWithoutGemini(params: {
     allowDuckDuckGo: true,
     allowWebSearch: true,
     preFetchedWeb,
-    preFetchedMedia,
+    preFetchedMedia:
+      wantsExplicitPictures(rawQuery) || wantsGoogleMapsQuery(rawQuery)
+        ? preFetchedMedia
+        : { mapData: null, images: [] },
   });
 
+  const wantsCleanListFormat =
+    /\b(list|name|examples? of|types? of|kinds? of|what are the|mention|rondora|urutonde|vuga|taja|orodhesha|lister|liste)\b/i.test(
+      rawQuery
+    );
+
   return {
-    answer: `${visualBlock}\n\n${webRes.answer}`,
+    answer: wantsCleanListFormat && !leafCue ? webRes.answer : `${visualBlock}\n\n${webRes.answer}`,
     sources: webRes.sources,
     images: webRes.images,
     mapData: webRes.mapData,
@@ -489,19 +515,18 @@ function buildMetaAiRequest(
 ) {
   const targetLanguageName = LANGUAGE_NAMES[langCode] || LANGUAGE_NAMES.en;
   const systemParts = [
-    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that verifies information across Google Search and more than 10 trusted websites (prioritizing gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw / caff.ur.ac.rw, rab.gov.rw, minagri.gov.rw, fao.org, plantvillage.psu.edu, cabi.org, rhs.org.uk, kew.org, ipm.ucanr.edu, extension.umn.edu, cgiar.org, un.org, and official .gov/.edu/research portals) before answering so every response is 100% accurate.',
-    'STRICT QUESTION CORRESPONDENCE & FORMAT RULE: Answer ONLY what the user specifically asked—do NOT include irrelevant information, off-topic remarks, or unrequested background. Match the exact requested format: if the user asks for a LIST (or names, items, symptoms, steps), answer as a clean numbered or bulleted list; if the user asks to EXPLAIN (or why/how), give a clear, focused explanation directly corresponding to the question.',
-    'PRIMARY SOURCE RULE: Do NOT mostly depend on Wikipedia. Base your verification and citations primarily on government, academic, institutional, agriculture platforms, and reputable news websites (gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw, fao.org, rab.gov.rw, plantvillage.psu.edu, cabi.org, rhs.org.uk, kew.org, etc.). Only reference Wikipedia as a last resort if open websites lack coverage.',
-    'PLANT & AGRICULTURE RULE: When asked about plants, crops, plant life, plant diseases, symptoms, treatment, care, how to grow plants, or pest control, verify across agriculture and plant-science portals (fao.org, rab.gov.rw, minagri.gov.rw, plantvillage.psu.edu, cabi.org, rhs.org.uk, kew.org, ipm.ucanr.edu, extension.umn.edu) and organize practical verified details clearly (only sections directly relevant to what was asked).',
-    'CO-FOUNDER PROFILE RULE: ONLY if the user specifically asks who is the co-founder (or founder/creator) of ElieChat or this app, answer with this verified profile: Elie MANIRAKIZA, a Rwandan student at UR CAFF in Crop Production (Y1), born on 25/07/2006 in Rwanda, Nyagatare District, Tabagwe Sector, who studied MCB at Tabagwe. Answer this ONLY when asked and NEVER mention this biography on unrelated questions.',
+    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that verifies information across Google Search and more than 10 trusted websites (prioritizing gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw / caff.ur.ac.rw, rab.gov.rw, minagri.gov.rw, fao.org, plantvillage.psu.edu, cabi.org, rhs.org.uk, kew.org, ipm.ucanr.edu, extension.umn.edu, cgiar.org, un.org, and official .gov/.edu/research portals) internally before answering so every response is 100% accurate.',
+    'STRICT QUESTION CORRESPONDENCE & FORMAT RULE: Answer ONLY what the user specifically asked—do NOT include irrelevant information, off-topic remarks, news headlines, or unrequested introductions. Match the exact requested format: (1) if the user asks for a LIST (e.g., "list", "name", "give 5"), output ONLY the clean numbered or bulleted list of exact items with zero preamble or essay; (2) if the user asks to EXPLAIN (e.g., "explain", "why", "how does"), output ONLY a clear, direct explanation of that exact topic without unrelated filler.',
+    'PRIMARY SOURCE RULE: Do NOT mostly depend on Wikipedia. Verify facts across government, academic, institutional, agriculture platforms, and reputable news websites (gov.rw, igihe.com, worldbank.org, bbc.com, ur.ac.rw, fao.org, rab.gov.rw, plantvillage.psu.edu, cabi.org, rhs.org.uk, kew.org, etc.) before writing your answer. Only reference Wikipedia as a last resort if open websites lack coverage.',
+    'PLANT & AGRICULTURE RULE: When asked about plants, crops, plant life, plant diseases, symptoms, treatment, care, how to grow plants, or pest control, verify across agriculture and plant-science portals (fao.org, rab.gov.rw, minagri.gov.rw, plantvillage.psu.edu, cabi.org, rhs.org.uk, kew.org, ipm.ucanr.edu, extension.umn.edu) and answer ONLY the exact aspect asked cleanly.',
+    'CO-FOUNDER PROFILE RULE (PERSISTENT MEMORY): Meta AI stores this verified profile in its history/knowledge ONLY for questions asking who is the co-founder (or founder/creator) of ElieChat or this app: Elie MANIRAKIZA, a student at UR CAFF in Crop Production (Y1), born on 25/07/2006 in Rwanda, Nyagatare District (Tabagwe Sector), who studied MCB in secondary at Tabagwe. Output this profile directly ONLY when asked who co-founded ElieChat/this app, and NEVER mention it on unrelated questions.',
     `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. You understand Kinyarwanda, Swahili, French, and English fluently. Only use another language briefly if the user explicitly asks to translate something.`,
     uploadedImage
-      ? 'IMAGE VISION ANALYSIS RULE: The user has uploaded an image with their question. Carefully inspect all visible details in the image (such as plant leaves, disease symptoms, pests, text, objects, or places) and combine visual evidence with verified facts to answer ONLY what the user asked accurately.'
+      ? 'IMAGE VISION ANALYSIS RULE: The user has uploaded an image with their question. Carefully inspect all visible details in the image (plant leaves, disease symptoms, pests, text, objects, colors, or places) and answer ONLY what the user asked accurately.'
       : '',
-    'ANALYSIS-BEFORE-ANSWER RULE: Structure every factual response into two clear parts in order: (1) first, a concise "**Cross-Website Analysis:**" (localized into the user language) comparing what multiple independent websites confirm (or visual + verified evidence for uploaded images); (2) second, "**Verified Answer:**" (localized into the user language) giving the exact, accurate answer in the requested format (list if asked for a list, explanation if asked to explain). Never guess or invent statistics, dates, URLs, or quotes.',
     lowBandwidth
-      ? 'LOW-DATA MODE: Keep both the analysis (2-3 brief domain bullets) and verified answer (concise and direct) lightweight so the response loads quickly on slow mobile internet.'
-      : 'Keep both the Cross-Website Analysis and Verified Answer crisp, factual, strictly relevant to the question, and easy to read on desktop and mobile screens.',
+      ? 'LOW-DATA MODE: Keep the verified answer concise, accurate, and directly focused on the question so it loads fast on slow mobile internet.'
+      : 'Keep every answer crisp, accurate, verified across multiple websites, and strictly focused on what the user asked.',
   ].filter(Boolean);
   const systemInstruction = systemParts.join(' ');
 
@@ -799,6 +824,42 @@ export async function handleMetaAiAsk(req: any, res: any) {
           engine: exactToolResult.engine,
         });
       }
+
+      // Picture-only requests: return Google Maps + web photos WITHOUT extra words
+      if (isPictureOnlyRequest(rawQuery) || isPictureOnlyRequest(bilingual.englishQuery)) {
+        const searchQ = bilingual.englishQuery || rawQuery;
+        const picMedia = await gatherPicturesAndMapContext(searchQ, { lowBandwidth }).catch(() => ({
+          mapData: null,
+          images: [] as MetaAiImage[],
+        }));
+        if (picMedia.images.length > 0 || picMedia.mapData) {
+          const picSources: Array<{ title: string; uri: string }> = [];
+          const seenPicUris = new Set<string>();
+          if (picMedia.mapData?.googleMapsUri) {
+            seenPicUris.add(picMedia.mapData.googleMapsUri);
+            picSources.push({
+              title: `Google Maps · ${picMedia.mapData.name}`,
+              uri: picMedia.mapData.googleMapsUri,
+            });
+          }
+          for (const img of picMedia.images) {
+            const uri = img.sourceUrl || img.url;
+            if (uri && !seenPicUris.has(uri)) {
+              seenPicUris.add(uri);
+              picSources.push({ title: img.sourceName || img.title, uri });
+            }
+          }
+          await waitMinVerifyWindow();
+          return res.status(200).json({
+            answer: '',
+            sources: picSources,
+            ...(picMedia.images.length > 0 ? { images: picMedia.images } : {}),
+            ...(picMedia.mapData ? { mapData: picMedia.mapData } : {}),
+            language: langCode,
+            engine: 'self-knowledge',
+          });
+        }
+      }
     }
 
     const canCacheStateless =
@@ -878,18 +939,24 @@ export async function handleMetaAiAsk(req: any, res: any) {
     // Gather >10 verified websites + optional Google Maps & picture context in parallel
     const searchQueryForMedia = bilingual.englishQuery || effectiveRawQuery;
     const skipWebCrawl = !rawQuery && Boolean(uploadedImage);
+    const shouldFetchMediaWithUpload =
+      !uploadedImage ||
+      wantsExplicitPictures(searchQueryForMedia) ||
+      wantsGoogleMapsQuery(searchQueryForMedia);
     const [webVerify, mediaCtx] = skipWebCrawl
       ? [null, { mapData: null, images: [] as MetaAiImage[] }]
       : await Promise.all([
           verifyAcrossMultipleWebsites(searchQueryForMedia, {
-            lowBandwidth: lowBandwidth || Boolean(uploadedImage),
+            lowBandwidth,
             includeNews: true,
-            deepReadPages: !lowBandwidth && !uploadedImage,
+            deepReadPages: !lowBandwidth,
           }).catch(() => null),
-          gatherPicturesAndMapContext(searchQueryForMedia, { lowBandwidth }).catch(() => ({
-            mapData: null,
-            images: [] as MetaAiImage[],
-          })),
+          shouldFetchMediaWithUpload
+            ? gatherPicturesAndMapContext(searchQueryForMedia, { lowBandwidth }).catch(() => ({
+                mapData: null,
+                images: [] as MetaAiImage[],
+              }))
+            : Promise.resolve({ mapData: null, images: [] as MetaAiImage[] }),
         ]);
 
     const { systemInstruction, contents } = buildMetaAiRequest(
@@ -1136,6 +1203,45 @@ export async function handleMetaAiStream(req: any, res: any) {
         });
         return res.end();
       }
+
+      // Picture-only requests in stream: return Google Maps + web photos WITHOUT extra words
+      if (isPictureOnlyRequest(rawQuery) || isPictureOnlyRequest(bilingual.englishQuery)) {
+        const searchQ = bilingual.englishQuery || rawQuery;
+        const picMedia = await gatherPicturesAndMapContext(searchQ, { lowBandwidth }).catch(() => ({
+          mapData: null,
+          images: [] as MetaAiImage[],
+        }));
+        if (picMedia.images.length > 0 || picMedia.mapData) {
+          const picSources: Array<{ title: string; uri: string }> = [];
+          const seenPicUris = new Set<string>();
+          if (picMedia.mapData?.googleMapsUri) {
+            seenPicUris.add(picMedia.mapData.googleMapsUri);
+            picSources.push({
+              title: `Google Maps · ${picMedia.mapData.name}`,
+              uri: picMedia.mapData.googleMapsUri,
+            });
+          }
+          for (const img of picMedia.images) {
+            const uri = img.sourceUrl || img.url;
+            if (uri && !seenPicUris.has(uri)) {
+              seenPicUris.add(uri);
+              picSources.push({ title: img.sourceName || img.title, uri });
+            }
+          }
+          await waitMinVerifyWindow(langCode, picSources.length);
+          if (clientClosed) return res.end();
+          sendSse({
+            type: 'done',
+            answer: '',
+            sources: picSources,
+            ...(picMedia.images.length > 0 ? { images: picMedia.images } : {}),
+            ...(picMedia.mapData ? { mapData: picMedia.mapData } : {}),
+            language: langCode,
+            engine: 'self-knowledge',
+          });
+          return res.end();
+        }
+      }
     }
 
     const canCacheStateless =
@@ -1226,18 +1332,24 @@ export async function handleMetaAiStream(req: any, res: any) {
 
     const searchQueryForMedia = bilingual.englishQuery || effectiveRawQuery;
     const skipWebCrawl = !rawQuery && Boolean(uploadedImage);
+    const shouldFetchMediaWithUpload =
+      !uploadedImage ||
+      wantsExplicitPictures(searchQueryForMedia) ||
+      wantsGoogleMapsQuery(searchQueryForMedia);
     const [webVerify, mediaCtx] = skipWebCrawl
       ? [null, { mapData: null, images: [] as MetaAiImage[] }]
       : await Promise.all([
           verifyAcrossMultipleWebsites(searchQueryForMedia, {
-            lowBandwidth: lowBandwidth || Boolean(uploadedImage),
+            lowBandwidth,
             includeNews: true,
-            deepReadPages: !lowBandwidth && !uploadedImage,
+            deepReadPages: !lowBandwidth,
           }).catch(() => null),
-          gatherPicturesAndMapContext(searchQueryForMedia, { lowBandwidth }).catch(() => ({
-            mapData: null,
-            images: [] as MetaAiImage[],
-          })),
+          shouldFetchMediaWithUpload
+            ? gatherPicturesAndMapContext(searchQueryForMedia, { lowBandwidth }).catch(() => ({
+                mapData: null,
+                images: [] as MetaAiImage[],
+              }))
+            : Promise.resolve({ mapData: null, images: [] as MetaAiImage[] }),
         ]);
 
     const { systemInstruction, contents } = buildMetaAiRequest(
@@ -1332,14 +1444,14 @@ export async function handleMetaAiStream(req: any, res: any) {
     };
 
     const trySearch = Date.now() > searchGroundingCooldownUntil;
-    const firstTimeoutMs = uploadedImage ? 7500 : trySearch ? 4500 : 5000;
-    const retryTimeoutMs = uploadedImage ? 7500 : 4500;
+    const firstTimeoutMs = uploadedImage ? 9000 : trySearch ? 7000 : 6000;
+    const retryTimeoutMs = uploadedImage ? 8500 : 6000;
     try {
       await runHydrogenStream(trySearch, firstTimeoutMs);
     } catch (err: any) {
       if (!fullAnswer.trim() && !clientClosed) {
         if (trySearch && isRetryableModelErr(err)) {
-          searchGroundingCooldownUntil = Date.now() + 5 * 60 * 1000;
+          searchGroundingCooldownUntil = Date.now() + 2 * 60 * 1000;
           try {
             await runHydrogenStream(false, retryTimeoutMs);
           } catch {
@@ -1373,7 +1485,7 @@ export async function handleMetaAiStream(req: any, res: any) {
     }
     await waitMinVerifyWindow(langCode, sources.length);
     if (clientClosed) return res.end();
-    sendSse({ type: 'chunk', text: finalAnswer });
+    if (finalAnswer) sendSse({ type: 'chunk', text: finalAnswer });
     sendSse({
       type: 'done',
       answer: finalAnswer,

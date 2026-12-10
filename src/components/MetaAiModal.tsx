@@ -459,12 +459,12 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                             <span className="inline-block w-1.5 h-3.5 ml-1 bg-cyan-400 animate-pulse align-middle rounded-sm" />
                           )}
                         </div>
-                      ) : (
+                      ) : entry.isStreaming ? (
                         <div className="flex items-center gap-2 text-cyan-300 py-0.5">
                           <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400 shrink-0" />
                           <span>{statusText || strings.metaAiStreaming}</span>
                         </div>
-                      )}
+                      ) : null}
                     </div>
 
                     {!isUser && entry.mapData && (
@@ -596,14 +596,15 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
               disabled={isLoading || imageCompressing}
               onClick={() => fileInputRef.current?.click()}
               title="Upload image with question"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-400 hover:bg-slate-900 transition-colors shrink-0 disabled:opacity-50"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 hover:border-cyan-500/40 text-slate-300 hover:text-cyan-300 transition-colors shrink-0 disabled:opacity-50 text-[11px] font-medium"
               aria-label="Upload image"
             >
               {imageCompressing ? (
-                <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
               ) : (
-                <ImageIcon className="w-4 h-4" />
+                <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
               )}
+              <span>{strings.metaAiUploadImageLabel}</span>
             </button>
             <textarea
               ref={inputRef}

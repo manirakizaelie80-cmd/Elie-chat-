@@ -25,6 +25,22 @@ export function wantsExplicitPictures(query: string): boolean {
   );
 }
 
+export function isPictureOnlyRequest(query: string): boolean {
+  if (!wantsExplicitPictures(query)) return false;
+  if (
+    /\b(don'?t use words|do not use words|no words|without words|images? only|pictures? only|photos? only|only images?|only pictures?)\b/i.test(
+      query
+    )
+  ) {
+    return true;
+  }
+  const alsoAsksWords =
+    /\b(explain|list|what is|what are|who is|why|how to|how do|how does|symptoms?|treatment|treat|cure|control|care|tell me about|describe|sobanura|vuga|rondora|eleza|orodhesha|taja|explique|comment|pourquoi)\b/i.test(
+      query
+    );
+  return !alsoAsksWords;
+}
+
 export function wantsGoogleMapsQuery(query: string): boolean {
   return /\b(google maps?|on map|show map|map of|maps of|where is|where are|located|location of|directions? to|route to|how far|distance to|address of|coordinates|ikarita|aho biherereye|aho herereye|nyereka kuri map|nyereka ahantu|kuri map|o[uù] est|carte de|mahali|ramani)\b/i.test(
     query
@@ -49,7 +65,7 @@ export function shouldFetchPicturesForQuery(query: string, lowBandwidth = false)
 function cleanMediaSearchSubject(rawQuery: string): string {
   return rawQuery
     .replace(
-      /\b(show me|show|find|give me|give|send me|send|please provide|with|pictures? of|photos? of|images? of|pics? of|picture|photo|image|ifoto y'?|amafoto y'?|ishusho y'?|nyereka|mpa|kuri google maps?|on google maps?|using google maps?|google maps?|map of|where is|location of|directions? to|explain|list|how to grow|how to treat|how to control|symptoms of|treatment for|treatment and|pest control|pests|care for|and how|ni gute bahinga|ni gute|kandi bakirinda|please)\b/gi,
+      /\b(don'?t use words|do not use words|without words|no words|while you ask image|related to image|related to|show me|show|find|give me|give|send me|send|please provide|with|pictures? of|photos? of|images? of|pics? of|picture|photo|image|ifoto y'?|amafoto y'?|ishusho y'?|nyereka|mpa|kuri google maps?|on google maps?|using google maps?|google maps?|map of|where is|location of|directions? to|explain|list(?:\s+\d+)?|\d+\s+(?:ways|methods|steps|tips|types|examples)|(?:ways|methods|steps|tips)\s+to|how to grow|how to treat|how to control|to control|to treat|to grow|to manage|to prevent|symptoms of|treatment for|treatment and|pest control|pests|care for|and how|ni gute bahinga|ni gute|kandi bakirinda|please|only)\b/gi,
       ' '
     )
     .replace(/[?!.,]+/g, ' ')
@@ -356,6 +372,19 @@ export async function gatherPicturesAndMapContext(
   for (const img of inatImgs) pushImg(img);
   for (const img of commonsImgs) pushImg(img);
   for (const img of openverseImgs) pushImg(img);
+
+  if (needPictures && combinedImages.length === 0) {
+    const contentWords = subject.split(/\s+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w));
+    const shortSubject = contentWords.slice(-2).join(' ');
+    if (shortSubject && shortSubject !== subject) {
+      const [fbCommons, fbOpenverse] = await Promise.all([
+        searchWikimediaCommonsImages(shortSubject),
+        searchOpenverseImages(shortSubject),
+      ]);
+      for (const img of fbCommons) pushImg(img);
+      for (const img of fbOpenverse) pushImg(img);
+    }
+  }
 
   return {
     mapData,

@@ -11,7 +11,13 @@ import {
   arrayUnion, 
   arrayRemove 
 } from 'firebase/firestore';
-import { db, isQuotaSaverActive, handleFirestoreError, OperationType } from '../firebase';
+import {
+  db,
+  isQuotaSaverActive,
+  isFirebaseSessionAuthenticated,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
 import { GroupInvitation, JoinRequest, Room, User } from '../types';
 import { createInAppNotification } from './notificationSync';
 
@@ -86,15 +92,17 @@ export async function sendGroupInvitation(params: {
   }
 
   // 4. Create pending invitation (never grants admin status automatically)
-  const invitation: GroupInvitation = {
+  const invitation: Record<string, any> = {
     id: invitationId,
     groupId: freshGroup.id,
-    groupName: freshGroup.name,
-    groupIcon: freshGroup.icon || '👥',
+    groupName: freshGroup.name.slice(0, 100),
+    groupIcon: (freshGroup.icon || '👥').slice(0, 16),
+    groupOwnerId: freshGroup.createdById,
+    groupAdminIds: (freshGroup.adminIds || []).slice(0, 20),
     inviterId: inviter.id,
-    inviterName: inviter.name,
+    inviterName: inviter.name.slice(0, 100),
     inviteeId: invitee.id,
-    inviteeName: invitee.name,
+    inviteeName: invitee.name.slice(0, 100),
     status: 'pending',
     createdAt: Date.now(),
   };
@@ -121,7 +129,7 @@ export function subscribeUserInvitations(
   userId: string,
   callback: (invitations: GroupInvitation[]) => void
 ): () => void {
-  if (!userId || isQuotaSaverActive()) {
+  if (!userId || !isFirebaseSessionAuthenticated(userId) || isQuotaSaverActive()) {
     callback([]);
     return () => {};
   }
@@ -150,30 +158,54 @@ export function subscribeUserInvitations(
  */
 export function subscribeGroupPendingInvitations(
   groupId: string,
-  callback: (invitations: GroupInvitation[]) => void
+  callback: (invitations: GroupInvitation[]) => void,
+  adminUserId?: string
 ): () => void {
-  if (!groupId || isQuotaSaverActive()) {
+  const uid = adminUserId || '';
+  if (!groupId || !uid || !isFirebaseSessionAuthenticated(uid) || isQuotaSaverActive()) {
     callback([]);
     return () => {};
   }
 
-  const q = query(
+  const byOwner = new Map<string, GroupInvitation>();
+  const byAdmin = new Map<string, GroupInvitation>();
+  const emit = () => {
+    const merged = new Map<string, GroupInvitation>([...byOwner, ...byAdmin]);
+    const list = Array.from(merged.values()).sort((a, b) => b.createdAt - a.createdAt);
+    callback(list);
+  };
+
+  const qOwner = query(
     collection(db, 'group_invitations'),
     where('groupId', '==', groupId),
     where('status', '==', 'pending'),
+    where('groupOwnerId', '==', uid),
+    limit(20)
+  );
+  const qAdmin = query(
+    collection(db, 'group_invitations'),
+    where('groupId', '==', groupId),
+    where('status', '==', 'pending'),
+    where('groupAdminIds', 'array-contains', uid),
     limit(20)
   );
 
-  return onSnapshot(q, (snapshot) => {
-    const list: GroupInvitation[] = [];
-    snapshot.forEach((d) => {
-      list.push(d.data() as GroupInvitation);
-    });
-    list.sort((a, b) => b.createdAt - a.createdAt);
-    callback(list);
-  }, (err) => {
-    handleFirestoreError(err, OperationType.LIST, 'group_invitations');
-  });
+  const u1 = onSnapshot(qOwner, (snapshot) => {
+    byOwner.clear();
+    snapshot.forEach((d) => byOwner.set(d.id, d.data() as GroupInvitation));
+    emit();
+  }, (err) => handleFirestoreError(err, OperationType.LIST, 'group_invitations'));
+
+  const u2 = onSnapshot(qAdmin, (snapshot) => {
+    byAdmin.clear();
+    snapshot.forEach((d) => byAdmin.set(d.id, d.data() as GroupInvitation));
+    emit();
+  }, (err) => handleFirestoreError(err, OperationType.LIST, 'group_invitations'));
+
+  return () => {
+    u1();
+    u2();
+  };
 }
 
 /**
@@ -288,13 +320,15 @@ export async function createJoinRequest(
     throw new Error('You have already submitted a join request. Please wait for an administrator to review it.');
   }
 
-  const joinReq: JoinRequest = {
+  const joinReq: Record<string, any> = {
     id: requestId,
     groupId: freshGroup.id,
-    groupName: freshGroup.name,
+    groupName: freshGroup.name.slice(0, 100),
+    groupOwnerId: freshGroup.createdById,
+    groupAdminIds: (freshGroup.adminIds || []).slice(0, 20),
     requesterId: requester.id,
-    requesterName: requester.name,
-    requesterAvatar: requester.avatar,
+    requesterName: requester.name.slice(0, 100),
+    requesterAvatar: (requester.avatar || '').slice(0, 500000),
     status: 'pending',
     createdAt: Date.now(),
   };
@@ -329,30 +363,54 @@ export async function createJoinRequest(
  */
 export function subscribeGroupJoinRequests(
   groupId: string,
-  callback: (requests: JoinRequest[]) => void
+  callback: (requests: JoinRequest[]) => void,
+  adminUserId?: string
 ): () => void {
-  if (!groupId || isQuotaSaverActive()) {
+  const uid = adminUserId || '';
+  if (!groupId || !uid || !isFirebaseSessionAuthenticated(uid) || isQuotaSaverActive()) {
     callback([]);
     return () => {};
   }
 
-  const q = query(
+  const byOwner = new Map<string, JoinRequest>();
+  const byAdmin = new Map<string, JoinRequest>();
+  const emit = () => {
+    const merged = new Map<string, JoinRequest>([...byOwner, ...byAdmin]);
+    const list = Array.from(merged.values()).sort((a, b) => b.createdAt - a.createdAt);
+    callback(list);
+  };
+
+  const qOwner = query(
     collection(db, 'join_requests'),
     where('groupId', '==', groupId),
     where('status', '==', 'pending'),
+    where('groupOwnerId', '==', uid),
+    limit(20)
+  );
+  const qAdmin = query(
+    collection(db, 'join_requests'),
+    where('groupId', '==', groupId),
+    where('status', '==', 'pending'),
+    where('groupAdminIds', 'array-contains', uid),
     limit(20)
   );
 
-  return onSnapshot(q, (snapshot) => {
-    const list: JoinRequest[] = [];
-    snapshot.forEach((d) => {
-      list.push(d.data() as JoinRequest);
-    });
-    list.sort((a, b) => b.createdAt - a.createdAt);
-    callback(list);
-  }, (err) => {
-    handleFirestoreError(err, OperationType.LIST, 'join_requests');
-  });
+  const u1 = onSnapshot(qOwner, (snapshot) => {
+    byOwner.clear();
+    snapshot.forEach((d) => byOwner.set(d.id, d.data() as JoinRequest));
+    emit();
+  }, (err) => handleFirestoreError(err, OperationType.LIST, 'join_requests'));
+
+  const u2 = onSnapshot(qAdmin, (snapshot) => {
+    byAdmin.clear();
+    snapshot.forEach((d) => byAdmin.set(d.id, d.data() as JoinRequest));
+    emit();
+  }, (err) => handleFirestoreError(err, OperationType.LIST, 'join_requests'));
+
+  return () => {
+    u1();
+    u2();
+  };
 }
 
 /**
@@ -362,7 +420,7 @@ export function subscribeUserJoinRequests(
   userId: string,
   callback: (requests: JoinRequest[]) => void
 ): () => void {
-  if (!userId || isQuotaSaverActive()) {
+  if (!userId || !isFirebaseSessionAuthenticated(userId) || isQuotaSaverActive()) {
     callback([]);
     return () => {};
   }

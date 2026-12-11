@@ -36,6 +36,7 @@ interface User {
 
 interface Message {
   id: string;
+  conversationId?: string;
   targetId: string; // roomId or userId (for DM)
   isGroup: boolean;
   senderId: string;
@@ -43,9 +44,15 @@ interface Message {
   senderAvatar: string;
   text: string;
   mediaUrl?: string;
-  mediaType?: 'image' | 'file';
-  voiceAudio?: string; // base64 data url for voice note
+  mediaType?: 'image' | 'video' | 'file' | 'audio';
+  fileName?: string;
+  fileSize?: number;
+  storagePath?: string;
+  mimeType?: string;
+  voiceAudio?: string; // base64 data url or CDN url for voice note
   voiceDuration?: number;
+  status?: 'sending' | 'sent' | 'delivered' | 'read';
+  readBy?: string[];
   reactions: Record<string, string[]>; // emoji -> array of userIds
   replyTo?: {
     id: string;
@@ -90,8 +97,8 @@ interface ActiveCall {
   }>;
 }
 
-// In-Memory Database
-const clients = new Map<string, { ws: WebSocket; user: User }>();
+// In-Memory Database (supports multiple live sockets per userId for multi-tab / multi-device instant delivery)
+const clients = new Map<string, Set<{ ws: WebSocket; user: User }>>();
 
 const defaultRooms: Room[] = [
   {
@@ -181,19 +188,25 @@ const activeCalls = new Map<string, ActiveCall>();
 
 function broadcast(msg: object, filter?: (clientWs: WebSocket, user: User) => boolean) {
   const payload = JSON.stringify(msg);
-  for (const [, client] of clients) {
-    if (client.ws.readyState === WebSocket.OPEN) {
-      if (!filter || filter(client.ws, client.user)) {
-        client.ws.send(payload);
+  for (const [, socketSet] of clients) {
+    for (const client of socketSet) {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        if (!filter || filter(client.ws, client.user)) {
+          client.ws.send(payload);
+        }
       }
     }
   }
 }
 
 function sendToUser(userId: string, msg: object) {
-  const client = clients.get(userId);
-  if (client && client.ws.readyState === WebSocket.OPEN) {
-    client.ws.send(JSON.stringify(msg));
+  const socketSet = clients.get(userId);
+  if (!socketSet) return;
+  const payload = JSON.stringify(msg);
+  for (const client of socketSet) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(payload);
+    }
   }
 }
 
@@ -242,10 +255,21 @@ wss.on('connection', (ws: WebSocket) => {
             lastActive: Date.now(),
           };
 
-          clients.set(userId, { ws, user });
+          let socketSet = clients.get(userId);
+          if (!socketSet) {
+            socketSet = new Set();
+            clients.set(userId, socketSet);
+          }
+          // Remove stale entry for this socket if re-identifying
+          for (const existing of socketSet) {
+            if (existing.ws === ws) socketSet.delete(existing);
+          }
+          socketSet.add({ ws, user });
 
           // Send back initial snapshot to this client
-          const userList = Array.from(clients.values()).map(c => c.user);
+          const userList = Array.from(clients.values())
+            .map((s) => Array.from(s)[0]?.user)
+            .filter(Boolean);
           ws.send(
             JSON.stringify({
               type: 'init_sync',
@@ -256,39 +280,46 @@ wss.on('connection', (ws: WebSocket) => {
             })
           );
 
-          // Broadcast user_joined / presence_update to everyone else
+          // Broadcast presence_update to everyone else
           broadcast(
             {
               type: 'presence:update',
               user,
             },
-            clientWs => clientWs !== ws
+            (clientWs) => clientWs !== ws
           );
           break;
         }
 
         case 'user:update_profile': {
           if (!currentUserId || !clients.has(currentUserId)) return;
-          const client = clients.get(currentUserId)!;
-          client.user = {
-            ...client.user,
-            name: data.name ?? client.user.name,
-            avatar: data.avatar ?? client.user.avatar,
-            status: data.status ?? client.user.status,
-            customStatus: data.customStatus ?? client.user.customStatus,
-            location: data.location ?? client.user.location,
-            lastActive: Date.now(),
-          };
-          broadcast({
-            type: 'presence:update',
-            user: client.user,
-          });
+          const socketSet = clients.get(currentUserId)!;
+          let latestUser: User | null = null;
+          for (const client of socketSet) {
+            client.user = {
+              ...client.user,
+              name: data.name ?? client.user.name,
+              avatar: data.avatar ?? client.user.avatar,
+              status: data.status ?? client.user.status,
+              customStatus: data.customStatus ?? client.user.customStatus,
+              location: data.location ?? client.user.location,
+              lastActive: Date.now(),
+            };
+            latestUser = client.user;
+          }
+          if (latestUser) {
+            broadcast({
+              type: 'presence:update',
+              user: latestUser,
+            });
+          }
           break;
         }
 
         case 'chat:send': {
           const message: Message = {
             id: data.id || `msg-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+            conversationId: data.conversationId,
             targetId: data.targetId,
             isGroup: Boolean(data.isGroup),
             senderId: data.senderId,
@@ -297,34 +328,81 @@ wss.on('connection', (ws: WebSocket) => {
             text: data.text || '',
             mediaUrl: data.mediaUrl,
             mediaType: data.mediaType,
+            fileName: data.fileName,
+            fileSize: data.fileSize,
+            storagePath: data.storagePath,
+            mimeType: data.mimeType,
             voiceAudio: data.voiceAudio,
             voiceDuration: data.voiceDuration,
-            reactions: {},
+            status: data.status || 'sent',
+            readBy: Array.isArray(data.readBy) ? data.readBy : [data.senderId],
+            reactions: data.reactions || {},
             replyTo: data.replyTo,
-            timestamp: Date.now(),
+            timestamp: typeof data.timestamp === 'number' ? data.timestamp : Date.now(),
           };
 
-          messages.push(message);
-          if (messages.length > 500) messages.shift(); // keep last 500 messages
-
-          // If it's a group, broadcast to all
-          // If it's a DM, send to sender and receiver
-          if (message.isGroup) {
-            broadcast({
-              type: 'chat:new_message',
-              message,
-            });
+          const existingIdx = messages.findIndex((m) => m.id === message.id);
+          if (existingIdx >= 0) {
+            messages[existingIdx] = message;
           } else {
-            // TargetId is the recipient user ID
+            messages.push(message);
+            if (messages.length > 500) messages.shift();
+          }
+
+          if (message.isGroup) {
+            broadcast(
+              {
+                type: 'chat:new_message',
+                message,
+              },
+              (clientWs) => clientWs !== ws
+            );
+          } else {
             sendToUser(message.targetId, {
               type: 'chat:new_message',
               message,
             });
-            // also echo back to sender if not already sent
-            sendToUser(message.senderId, {
-              type: 'chat:new_message',
-              message,
-            });
+            // Sync across sender's other sockets (excluding originating socket)
+            const senderSockets = clients.get(message.senderId);
+            if (senderSockets) {
+              const payload = JSON.stringify({ type: 'chat:new_message', message });
+              for (const client of senderSockets) {
+                if (client.ws !== ws && client.ws.readyState === WebSocket.OPEN) {
+                  client.ws.send(payload);
+                }
+              }
+            }
+          }
+          break;
+        }
+
+        case 'chat:update_message': {
+          const { messageId, targetId, isGroup, senderId, updates } = data;
+          if (!messageId || !updates) break;
+          const idx = messages.findIndex((m) => m.id === messageId);
+          if (idx >= 0) {
+            messages[idx] = { ...messages[idx], ...updates };
+          }
+          const payload = {
+            type: 'chat:message_updated',
+            messageId,
+            updates,
+          };
+          if (isGroup) {
+            broadcast(payload, (clientWs) => clientWs !== ws);
+          } else {
+            if (targetId) sendToUser(targetId, payload);
+            if (senderId) {
+              const senderSockets = clients.get(senderId);
+              if (senderSockets) {
+                const raw = JSON.stringify(payload);
+                for (const client of senderSockets) {
+                  if (client.ws !== ws && client.ws.readyState === WebSocket.OPEN) {
+                    client.ws.send(raw);
+                  }
+                }
+              }
+            }
           }
           break;
         }
@@ -618,7 +696,18 @@ wss.on('connection', (ws: WebSocket) => {
 
   ws.on('close', () => {
     if (currentUserId && clients.has(currentUserId)) {
-      const user = clients.get(currentUserId)!.user;
+      const socketSet = clients.get(currentUserId)!;
+      let removedUser: User | null = null;
+      for (const client of socketSet) {
+        if (client.ws === ws) {
+          removedUser = client.user;
+          socketSet.delete(client);
+        }
+      }
+      if (socketSet.size > 0) {
+        // User still has another open socket/tab
+        return;
+      }
       clients.delete(currentUserId);
 
       // Remove from any active calls
@@ -643,11 +732,13 @@ wss.on('connection', (ws: WebSocket) => {
         }
       }
 
-      broadcast({
-        type: 'presence:user_left',
-        userId: currentUserId,
-        user,
-      });
+      if (removedUser) {
+        broadcast({
+          type: 'presence:user_left',
+          userId: currentUserId,
+          user: removedUser,
+        });
+      }
 
       broadcast({
         type: 'calls:updated',

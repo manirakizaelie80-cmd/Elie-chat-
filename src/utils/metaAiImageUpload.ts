@@ -7,7 +7,7 @@ export interface UploadedMetaAiImage {
 
 export async function compressMetaAiImageFile(
   file: File,
-  maxDimension = 1024
+  maxDimension = 1400
 ): Promise<UploadedMetaAiImage> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Please choose a valid image file (PNG, JPG, WebP).');
@@ -40,7 +40,7 @@ export async function compressMetaAiImageFile(
         }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
         const base64 = dataUrl.split(',')[1] || '';
         if (!base64) {
           throw new Error('Failed to encode image.');

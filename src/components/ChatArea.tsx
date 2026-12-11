@@ -225,6 +225,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const metaImageInputRef = useRef<HTMLInputElement | null>(null);
   const metaAbortRef = useRef<AbortController | null>(null);
   const metaStreamingLocallyRef = useRef(false);
+  const pendingMetaSaveUserIdRef = useRef<string | null>(null);
 
   // Inline @meta assistant card state inside any regular Room or 1-on-1 DM (private to currentUser only)
   const [inlineMetaQuery, setInlineMetaQuery] = useState<string | null>(null);
@@ -246,6 +247,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     metaAbortRef.current?.abort();
     inlineAbortRef.current?.abort();
     metaStreamingLocallyRef.current = false;
+    pendingMetaSaveUserIdRef.current = null;
     setMetaAiLoading(false);
     setMetaAiError(null);
     setMetaPendingImage(null);
@@ -258,6 +260,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     setInlineMetaStreaming(false);
     setInlineMetaError(null);
   }, [currentUser.id]);
+
+  // Persist finalized Meta AI history after render commit rather than inside a setState updater
+  useEffect(() => {
+    const userIdToSave = pendingMetaSaveUserIdRef.current;
+    if (!userIdToSave || userIdToSave !== currentUser.id) return;
+    pendingMetaSaveUserIdRef.current = null;
+    saveMetaAiHistory(metaAiEntries, userIdToSave);
+  }, [metaAiEntries, currentUser.id]);
 
   useEffect(() => {
     const syncEntries = (event: Event) => {
@@ -631,8 +641,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         metaStreamingLocallyRef.current = false;
         setMetaAiLoading(false);
         setMetaAiStatus('');
-        setMetaAiEntries((prev) => {
-          const updated = prev.map((item) =>
+        pendingMetaSaveUserIdRef.current = currentUser.id;
+        setMetaAiEntries((prev) =>
+          prev.map((item) =>
             item.id === assistantId
               ? {
                   ...item,
@@ -643,21 +654,16 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   isStreaming: false,
                 }
               : item
-          );
-          saveMetaAiHistory(updated, currentUser.id);
-          return updated;
-        });
+          )
+        );
       },
       onError: (errText) => {
         metaStreamingLocallyRef.current = false;
         setMetaAiLoading(false);
         setMetaAiStatus('');
         setMetaAiError(errText);
-        setMetaAiEntries((prev) => {
-          const cleaned = prev.filter((item) => item.id !== assistantId);
-          saveMetaAiHistory(cleaned, currentUser.id);
-          return cleaned;
-        });
+        pendingMetaSaveUserIdRef.current = currentUser.id;
+        setMetaAiEntries((prev) => prev.filter((item) => item.id !== assistantId));
       },
     });
   };
@@ -913,9 +919,49 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
         const optimisticMsgId = `msg-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
         const convId = isRoom ? `room__${currentRoom?.id}` : getConversationId(currentUser.id, directUser?.id || '', false);
-        const instantBlobUrl = URL.createObjectURL(audioBlob);
+        const extension = actualMime.includes('mp4') ? 'mp4' : actualMime.includes('ogg') ? 'ogg' : 'webm';
+        const audioFile = new File([audioBlob], `voicenote_${Date.now()}.${extension}`, { type: actualMime });
 
-        // 1. Show instant local preview while uploading (no huge base64 Firestore write)
+        // Fast-path (<1s): encode small voice notes immediately so WebSocket delivers playable audio on both sides right away
+        if (audioBlob.size <= 240 * 1024) {
+          const reader = new FileReader();
+          reader.onloadend = async () => {
+            const dataUrl = typeof reader.result === 'string' ? reader.result : URL.createObjectURL(audioBlob);
+            await onSendMessage({
+              id: optimisticMsgId,
+              text: '🎤 Voice note',
+              mediaUrl: dataUrl,
+              mediaType: 'audio',
+              voiceAudio: dataUrl,
+              voiceDuration: durationSec,
+              mimeType: actualMime,
+              fileSize: audioBlob.size,
+              status: 'sent',
+            });
+
+            // Background Storage archive (optional CDN upgrade)
+            uploadChatMedia({
+              file: audioFile,
+              conversationId: convId,
+              userId: currentUser.id,
+            })
+              .then((res) => {
+                if (res.mediaUrl && onUpdateMessage) {
+                  onUpdateMessage(optimisticMsgId, {
+                    mediaUrl: res.mediaUrl,
+                    voiceAudio: res.mediaUrl,
+                    storagePath: res.storagePath,
+                    status: 'sent',
+                  });
+                }
+              })
+              .catch(() => {});
+          };
+          reader.readAsDataURL(audioBlob);
+          return;
+        }
+
+        const instantBlobUrl = URL.createObjectURL(audioBlob);
         onSendMessage({
           id: optimisticMsgId,
           text: '🎤 Voice note',
@@ -925,10 +971,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           voiceDuration: durationSec,
           status: 'sending',
         });
-
-        // 2. Upload voice audio directly to Firebase Storage so Firestore receives only the tiny CDN URL
-        const extension = actualMime.includes('mp4') ? 'mp4' : actualMime.includes('ogg') ? 'ogg' : 'webm';
-        const audioFile = new File([audioBlob], `voicenote_${Date.now()}.${extension}`, { type: actualMime });
 
         try {
           const res = await uploadChatMedia({
@@ -948,22 +990,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             });
           }
         } catch (uploadErr) {
-          // Compact DataURL fallback only when Storage upload is unavailable and audio is small enough for Firestore
-          if (audioBlob.size <= 220 * 1024) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              const fallbackDataUrl = reader.result as string | undefined;
-              if (fallbackDataUrl && onUpdateMessage) {
-                onUpdateMessage(optimisticMsgId, {
-                  voiceAudio: fallbackDataUrl,
-                  status: 'sent',
-                });
-              }
-            };
-            reader.readAsDataURL(audioBlob);
-          } else {
-            console.warn('Voice note CDN upload failed:', uploadErr);
-          }
+          console.warn('Voice note CDN upload failed:', uploadErr);
         }
       };
 
@@ -1019,7 +1046,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       const audio = new Audio(audioUrl);
       audioPlayerRef.current = audio;
       audio.onended = () => setPlayingAudioId(null);
-      audio.play();
+      audio.onerror = () => setPlayingAudioId(null);
+      audio.play().catch(() => setPlayingAudioId(null));
       setPlayingAudioId(messageId);
     }
   };

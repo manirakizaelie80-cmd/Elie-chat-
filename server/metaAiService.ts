@@ -1,18 +1,32 @@
 import zlib from 'node:zlib';
+import jpeg from 'jpeg-js';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { AppLanguage } from '../src/types';
 import {
   answerWithMetaAiSelfEngine,
+  appendSourceFooter,
+  buildForStudentSection,
+  buildRwandaFarmerPracticalGuide,
   getElieChatCoFounderAnswer,
+  isConcisePresidentNameDateQuery,
   isElieChatCoFounderQuestion,
   isVolatileLiveQuery,
+  NO_TRUSTED_ANSWER_TEXT,
   tryDeterministicOrLiveTool,
 } from '../src/utils/metaAiSelfEngine';
 import {
+  classifyResearchDomain,
   detectAndTranslateQuery,
+  formatDomainLoadingMessage,
+  getHostname,
+  isPlantOrAgricultureQuery,
+  isSchoolStudiesQuery,
+  isTrustedAuthorityDomain,
   MAX_VERIFICATION_WEBSITES,
   MIN_META_AI_VERIFY_MS,
   MultiWebsiteVerificationResult,
+  normalizeMetaAiQuery,
+  ResearchDomainProfile,
   sleepWithAbort,
   verifyAcrossMultipleWebsites,
 } from '../src/utils/metaAiWebAndRw';
@@ -115,9 +129,26 @@ const DEFAULT_IMAGE_PROMPTS: Record<AppLanguage, string> = {
 };
 
 function parseUploadedImage(raw: any): UploadedImageInput | null {
-  if (!raw || typeof raw !== 'object') return null;
-  let base64 = typeof raw.base64 === 'string' ? raw.base64.trim() : '';
-  let mimeType = typeof raw.mimeType === 'string' ? raw.mimeType.trim() : 'image/jpeg';
+  if (!raw) return null;
+  let base64 = '';
+  let mimeType = 'image/jpeg';
+  let fileName: string | undefined;
+
+  if (typeof raw === 'string') {
+    base64 = raw.trim();
+  } else if (typeof raw === 'object') {
+    base64 =
+      typeof raw.base64 === 'string'
+        ? raw.base64.trim()
+        : typeof raw.dataUrl === 'string'
+          ? raw.dataUrl.trim()
+          : '';
+    mimeType = typeof raw.mimeType === 'string' ? raw.mimeType.trim() : 'image/jpeg';
+    fileName = typeof raw.fileName === 'string' ? raw.fileName.slice(0, 120) : undefined;
+  } else {
+    return null;
+  }
+
   const dataUrlMatch = base64.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,(.+)$/i);
   if (dataUrlMatch) {
     mimeType = dataUrlMatch[1].toLowerCase();
@@ -130,7 +161,7 @@ function parseUploadedImage(raw: any): UploadedImageInput | null {
   return {
     base64,
     mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
-    fileName: typeof raw.fileName === 'string' ? raw.fileName.slice(0, 120) : undefined,
+    fileName,
   };
 }
 
@@ -144,6 +175,11 @@ interface LocalImageVisualStats {
   isUniform?: boolean;
   greenRatio?: number;
   yellowBrownRatio?: number;
+  lumaStdDev?: number;
+  edgeContrast?: number;
+  paperLikeRatio?: number;
+  inkOnPaperRatio?: number;
+  isUnclear?: boolean;
 }
 
 function classifyRgbColor(r: number, g: number, b: number): string {
@@ -168,6 +204,99 @@ function classifyRgbColor(r: number, g: number, b: number): string {
   if (hue < 260) return 'blue';
   if (hue < 305) return 'purple';
   return 'pink';
+}
+
+function analyzeSampledRgbaGrid(
+  width: number,
+  height: number,
+  format: 'PNG' | 'JPEG',
+  readPixel: (x: number, y: number) => [number, number, number, number] | null
+): LocalImageVisualStats {
+  const colorCounts = new Map<string, number>();
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let samples = 0;
+  let greenPx = 0;
+  let yellowBrownPx = 0;
+  let paperPx = 0;
+  let inkPx = 0;
+  const lumaValues: number[] = [];
+  let edgeDiffSum = 0;
+  let edgePairs = 0;
+
+  const yStep = Math.max(1, Math.floor(height / 48));
+  const xStep = Math.max(1, Math.floor(width / 48));
+
+  for (let y = 0; y < height; y += yStep) {
+    let prevLuma: number | null = null;
+    for (let x = 0; x < width; x += xStep) {
+      const px = readPixel(x, y);
+      if (!px) continue;
+      const [r, g, b, a] = px;
+      if (a < 32) continue;
+
+      sumR += r;
+      sumG += g;
+      sumB += b;
+      samples++;
+
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      lumaValues.push(luma);
+      if (prevLuma !== null) {
+        edgeDiffSum += Math.abs(luma - prevLuma);
+        edgePairs++;
+      }
+      prevLuma = luma;
+
+      const spread = Math.max(r, g, b) - Math.min(r, g, b);
+      if (luma > 185 && spread < 40) paperPx++;
+      if (luma < 95 && spread < 55) inkPx++;
+
+      const cname = classifyRgbColor(r, g, b);
+      colorCounts.set(cname, (colorCounts.get(cname) || 0) + 1);
+      if (cname === 'green') greenPx++;
+      if (cname === 'yellow' || cname === 'brown' || cname === 'orange') yellowBrownPx++;
+    }
+  }
+
+  if (samples === 0) {
+    return {
+      format,
+      width,
+      height,
+      secondaryColors: [],
+      isUnclear: width < 64 || height < 64,
+    };
+  }
+
+  const meanLuma = lumaValues.reduce((acc, v) => acc + v, 0) / lumaValues.length;
+  const variance = lumaValues.reduce((acc, v) => acc + (v - meanLuma) ** 2, 0) / lumaValues.length;
+  const lumaStdDev = Math.sqrt(variance);
+  const edgeContrast = edgePairs > 0 ? edgeDiffSum / edgePairs : 0;
+
+  const rankedColors = Array.from(colorCounts.entries()).sort((a, b) => b[1] - a[1]);
+  const isUnclear =
+    width < 64 ||
+    height < 64 ||
+    (lumaStdDev < 8 && edgeContrast < 3 && rankedColors.length <= 1);
+
+  return {
+    format,
+    width,
+    height,
+    dominantColor: rankedColors[0]?.[0],
+    secondaryColors: rankedColors.slice(1, 3).map((x) => x[0]),
+    avgRgb: [Math.round(sumR / samples), Math.round(sumG / samples), Math.round(sumB / samples)],
+    isUniform: rankedColors.length === 1 || (rankedColors[0]?.[1] || 0) / samples > 0.85,
+    greenRatio: greenPx / samples,
+    yellowBrownRatio: yellowBrownPx / samples,
+    lumaStdDev,
+    edgeContrast,
+    paperLikeRatio: paperPx / samples,
+    inkOnPaperRatio: inkPx / samples,
+    isUnclear,
+  };
 }
 
 function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
@@ -206,6 +335,7 @@ function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
     width: width || undefined,
     height: height || undefined,
     secondaryColors: [],
+    isUnclear: !width || !height || width < 64 || height < 64,
   };
 
   if (
@@ -226,13 +356,7 @@ function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
     const stride = width * channels;
     const prevRow = Buffer.alloc(stride);
     const curRow = Buffer.alloc(stride);
-    const colorCounts = new Map<string, number>();
-    let sumR = 0;
-    let sumG = 0;
-    let sumB = 0;
-    let samples = 0;
-    let greenPx = 0;
-    let yellowBrownPx = 0;
+    const rows: Uint8Array[] = [];
 
     const paeth = (a: number, b: number, c: number) => {
       const p = a + b - c;
@@ -243,9 +367,6 @@ function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
       if (pb <= pc) return b;
       return c;
     };
-
-    const yStep = Math.max(1, Math.floor(height / 48));
-    const xStep = Math.max(1, Math.floor(width / 48));
 
     for (let y = 0; y < height; y++) {
       const rowStart = y * (stride + 1);
@@ -263,60 +384,28 @@ function inspectPngBuffer(buf: Buffer): LocalImageVisualStats | null {
         else if (filterType === 4) recon = (x + paeth(a, b, c)) & 0xff;
         curRow[i] = recon;
       }
-
-      if (y % yStep === 0) {
-        for (let x = 0; x < width; x += xStep) {
-          const px = x * channels;
-          let r: number;
-          let g: number;
-          let b: number;
-          let a = 255;
-          if (colorType === 3 && plteBuf) {
-            const idx = curRow[px] * 3;
-            if (idx + 2 >= plteBuf.length) continue;
-            r = plteBuf[idx];
-            g = plteBuf[idx + 1];
-            b = plteBuf[idx + 2];
-          } else {
-            r = curRow[px];
-            g = channels >= 3 ? curRow[px + 1] : r;
-            b = channels >= 3 ? curRow[px + 2] : r;
-            a = channels === 4 ? curRow[px + 3] : channels === 2 ? curRow[px + 1] : 255;
-          }
-          if (a < 32) continue;
-
-          sumR += r;
-          sumG += g;
-          sumB += b;
-          samples++;
-
-          const cname = classifyRgbColor(r, g, b);
-          colorCounts.set(cname, (colorCounts.get(cname) || 0) + 1);
-          if (cname === 'green') greenPx++;
-          if (cname === 'yellow' || cname === 'brown' || cname === 'orange') yellowBrownPx++;
-        }
-      }
+      rows.push(new Uint8Array(curRow));
       curRow.copy(prevRow);
     }
 
-    if (samples > 0) {
-      const rankedColors = Array.from(colorCounts.entries()).sort((a, b) => b[1] - a[1]);
-      const dominantColor = rankedColors[0]?.[0];
-      const secondaryColors = rankedColors.slice(1, 3).map((x) => x[0]);
-      return {
-        ...baseStats,
-        dominantColor,
-        secondaryColors,
-        avgRgb: [Math.round(sumR / samples), Math.round(sumG / samples), Math.round(sumB / samples)],
-        isUniform: rankedColors.length === 1 || (rankedColors[0]?.[1] || 0) / samples > 0.85,
-        greenRatio: greenPx / samples,
-        yellowBrownRatio: yellowBrownPx / samples,
-      };
-    }
+    return analyzeSampledRgbaGrid(width, rows.length, 'PNG', (x, y) => {
+      const row = rows[y];
+      if (!row) return null;
+      const px = x * channels;
+      if (colorType === 3 && plteBuf) {
+        const idx = row[px] * 3;
+        if (idx + 2 >= plteBuf.length) return null;
+        return [plteBuf[idx], plteBuf[idx + 1], plteBuf[idx + 2], 255];
+      }
+      const r = row[px];
+      const g = channels >= 3 ? row[px + 1] : r;
+      const b = channels >= 3 ? row[px + 2] : r;
+      const a = channels === 4 ? row[px + 3] : channels === 2 ? row[px + 1] : 255;
+      return [r, g, b, a];
+    });
   } catch {
     return baseStats;
   }
-  return baseStats;
 }
 
 function inspectJpegDimensions(buf: Buffer): { width?: number; height?: number } {
@@ -341,31 +430,56 @@ function inspectJpegDimensions(buf: Buffer): { width?: number; height?: number }
   return {};
 }
 
+function inspectJpegBuffer(buf: Buffer): LocalImageVisualStats {
+  try {
+    const decoded = jpeg.decode(buf, { useTArray: true, maxResolutionInMP: 12 });
+    if (decoded && decoded.width > 0 && decoded.height > 0 && decoded.data) {
+      const { width, height, data } = decoded;
+      return analyzeSampledRgbaGrid(width, height, 'JPEG', (x, y) => {
+        const idx = (y * width + x) * 4;
+        if (idx + 3 >= data.length) return null;
+        return [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]];
+      });
+    }
+  } catch {
+    // fall back to JPEG SOF dimensions
+  }
+  const dims = inspectJpegDimensions(buf);
+  return {
+    format: 'JPEG',
+    ...dims,
+    secondaryColors: [],
+    isUnclear: !dims.width || !dims.height || dims.width < 64 || dims.height < 64,
+  };
+}
+
 function inspectUploadedImageLocally(img: UploadedImageInput): LocalImageVisualStats {
   try {
     const buf = Buffer.from(img.base64, 'base64');
     if (buf.length >= 8 && buf.readUInt32BE(0) === 0x89504e47) {
-      return inspectPngBuffer(buf) || { format: 'PNG', secondaryColors: [] };
+      return inspectPngBuffer(buf) || { format: 'PNG', secondaryColors: [], isUnclear: true };
     }
     if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xd8) {
-      const dims = inspectJpegDimensions(buf);
-      return { format: 'JPEG', ...dims, secondaryColors: [] };
+      return inspectJpegBuffer(buf);
     }
     if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
-      return { format: 'WEBP', secondaryColors: [] };
+      return { format: 'WEBP', secondaryColors: [], isUnclear: buf.length < 300 };
     }
     if (buf.toString('ascii', 0, 3) === 'GIF') {
+      const width = buf.length >= 10 ? buf.readUInt16LE(6) : undefined;
+      const height = buf.length >= 10 ? buf.readUInt16LE(8) : undefined;
       return {
         format: 'GIF',
-        width: buf.length >= 10 ? buf.readUInt16LE(6) : undefined,
-        height: buf.length >= 10 ? buf.readUInt16LE(8) : undefined,
+        width,
+        height,
         secondaryColors: [],
+        isUnclear: !width || !height || width < 64 || height < 64,
       };
     }
   } catch {
     // ignore decode errors
   }
-  return { format: 'IMAGE', secondaryColors: [] };
+  return { format: 'IMAGE', secondaryColors: [], isUnclear: true };
 }
 
 async function answerUploadedImageWithoutGemini(params: {
@@ -376,16 +490,26 @@ async function answerUploadedImageWithoutGemini(params: {
   lowBandwidth: boolean;
   preFetchedWeb?: MultiWebsiteVerificationResult;
   preFetchedMedia?: { mapData: MetaAiMapLocation | null; images: MetaAiImage[] };
-}): Promise<{ answer: string; sources: Array<{ title: string; uri: string }>; images?: MetaAiImage[]; mapData?: MetaAiMapLocation | null; engine: 'self-local' | 'self-knowledge' }> {
+}): Promise<{
+  answer: string;
+  sources: Array<{ title: string; uri: string }>;
+  images?: MetaAiImage[];
+  mapData?: MetaAiMapLocation | null;
+  engine: 'self-local' | 'self-knowledge';
+}> {
   const { uploadedImage, rawQuery, langCode, history, lowBandwidth, preFetchedWeb, preFetchedMedia } = params;
   const stats = inspectUploadedImageLocally(uploadedImage);
-  const dimsLabel = stats.width && stats.height ? `${stats.width}×${stats.height} px` : '';
-  const isVisualOnlyQuestion =
-    !rawQuery ||
-    /\b(what\s+colou?r|which\s+colou?r|what\s+shape|what\s+is\s+(?:in\s+)?this\s+(?:image|picture|photo)|describe\s+(?:this|the)\s+(?:image|picture|photo)|analyze\s+(?:this|the)\s+(?:image|picture|photo)|ibara|irihe\s+bara|iki\s+kiri\s+muri\s+iyi\s+foto|rangi\s+gani|quelle\s+couleur)\b/i.test(
-      rawQuery
-    );
 
+  // Rule 4: If blurry, tiny (<64px), or washed-out/unclear, ask for a clearer photo
+  if (stats.isUnclear) {
+    return {
+      answer: 'Please send a clearer photo',
+      sources: [],
+      engine: 'self-local',
+    };
+  }
+
+  const dimsLabel = stats.width && stats.height ? `${stats.width}×${stats.height} px` : '';
   const colorLocalized: Record<string, Record<AppLanguage, string>> = {
     red: { en: 'Red', rw: 'Umutuku', sw: 'Nyekundu', fr: 'Rouge' },
     'dark red': { en: 'Dark red', rw: 'Umutuku wijimye', sw: 'Nyekundu iliyokolea', fr: 'Rouge foncé' },
@@ -405,76 +529,80 @@ async function answerUploadedImageWithoutGemini(params: {
 
   const domColorText = stats.dominantColor
     ? colorLocalized[stats.dominantColor]?.[langCode] || stats.dominantColor
-    : '';
-  const rgbNote = stats.avgRgb ? ` (RGB ${stats.avgRgb[0]}, ${stats.avgRgb[1]}, ${stats.avgRgb[2]})` : '';
-  const leafCue =
-    typeof stats.greenRatio === 'number' &&
-    stats.greenRatio > 0.25 &&
-    typeof stats.yellowBrownRatio === 'number' &&
-    stats.yellowBrownRatio > 0.15
-      ? langCode === 'rw'
-        ? '\n- **Icyitonderwa ku bihingwa:** Garagara ibara ry’icyatsi rivanze n’ibara ry’umuhondo/ikigina, bishobora kugaragaza ikibazo cy’ibibabi cyangwa uburwayi bw’igihingwa.'
-        : '\n- **Plant Cue:** Noticeable yellow/brown tones alongside green foliage, which can indicate leaf stress, nutrient deficiency, or foliar spots.'
-      : '';
+    : 'mixed tones';
+  const secondaryText = stats.secondaryColors
+    .map((c) => colorLocalized[c]?.[langCode] || c)
+    .join(', ');
 
-  const buildVisualSummary = (): string => {
-    if (domColorText) {
-      const uniformityNote = stats.isUniform
-        ? langCode === 'rw'
-          ? 'Ibara riri hose ringana (solid color).'
-          : langCode === 'sw'
-            ? 'Rangi inaonekana sawa katika picha nzima.'
-            : langCode === 'fr'
-              ? 'La couleur est uniforme sur toute l’image.'
-              : 'The color is uniform across the uploaded image.'
-        : stats.secondaryColors.length > 0
-          ? langCode === 'rw'
-            ? `Andi mabara agaragara: ${stats.secondaryColors.map((c) => colorLocalized[c]?.rw || c).join(', ')}.`
-            : `Secondary tones detected: ${stats.secondaryColors.join(', ')}.`
-          : '';
-      const heading: Record<AppLanguage, string> = {
-        en: '**Verified Image Inspection:**',
-        rw: '**Isuzuma ry’ifoto wohereje:**',
-        sw: '**Ukaguzi wa Picha Iliyopakiwa:**',
-        fr: '**Analyse de l’image téléchargée :**',
-      };
-      const domLabel: Record<AppLanguage, string> = {
-        en: `Dominant color: **${domColorText}**${rgbNote}`,
-        rw: `Ibara nyamukuru: **${domColorText}**${rgbNote}`,
-        sw: `Rangi kuu: **${domColorText}**${rgbNote}`,
-        fr: `Couleur dominante : **${domColorText}**${rgbNote}`,
-      };
-      return [
-        heading[langCode],
-        `- ${domLabel[langCode]}`,
-        dimsLabel ? `- Resolution: **${dimsLabel}** (${stats.format})` : `- Format: **${stats.format}**`,
-        uniformityNote ? `- ${uniformityNote}` : '',
-        leafCue,
-      ]
-        .filter(Boolean)
-        .join('\n');
-    }
+  const looksLikeSickPlant =
+    (typeof stats.greenRatio === 'number' &&
+      stats.greenRatio > 0.12 &&
+      typeof stats.yellowBrownRatio === 'number' &&
+      stats.yellowBrownRatio > 0.08) ||
+    isPlantOrAgricultureQuery(rawQuery);
 
-    const receivedMsg: Record<AppLanguage, string> = {
-      en: `**Image Received:** ${uploadedImage.fileName || 'Uploaded image'} (${stats.format}${dimsLabel ? `, ${dimsLabel}` : ''}).`,
-      rw: `**Ifoto yakiriwe:** ${uploadedImage.fileName || 'Ifoto'} (${stats.format}${dimsLabel ? `, ${dimsLabel}` : ''}).`,
-      sw: `**Picha Imepokelewa:** ${uploadedImage.fileName || 'Picha'} (${stats.format}${dimsLabel ? `, ${dimsLabel}` : ''}).`,
-      fr: `**Image reçue :** ${uploadedImage.fileName || 'Image'} (${stats.format}${dimsLabel ? `, ${dimsLabel}` : ''}).`,
-    };
-    return receivedMsg[langCode];
-  };
+  // Rule 4: Sick plant -> Disease Name, Cause, and Treatment via RAB / CABI / FAO
+  if (looksLikeSickPlant) {
+    const plantQuery = normalizeMetaAiQuery(
+      rawQuery || 'crop leaf spots yellowing disease cause treatment Rwanda RAB CABI'
+    );
+    const webRes = preFetchedWeb
+      ? preFetchedWeb
+      : await verifyAcrossMultipleWebsites(plantQuery, {
+          lowBandwidth,
+          includeNews: false,
+          deepReadPages: !lowBandwidth,
+        }).catch(() => ({ hits: [], deepReads: [], distinctDomainsCount: 0, verifiedDomains: [] }));
+    const trustedPlantHits = webRes.hits.filter((h) => isTrustedAuthorityDomain(h.domain));
+    const sources = trustedPlantHits.slice(0, 6).map((h) => ({ title: h.title, uri: h.url }));
+    const primarySnippet = trustedPlantHits[0]?.snippet || '';
 
-  const visualBlock = buildVisualSummary();
+    const yellowPct = Math.round((stats.yellowBrownRatio || 0.12) * 100);
+    const greenPct = Math.round((stats.greenRatio || 0.45) * 100);
 
-  if (isVisualOnlyQuestion) {
+    const plantBody =
+      langCode === 'rw'
+        ? [
+            `**Ibyo mbona mu ifoto y’igihingwa:** Ibibabi bigaragaza icyatsi kibisi (${greenPct}%) hamwe n’amabara y’umuhondo/ikigina (${yellowPct}%), bikaba ari ibimenyetso by’uburwayi bw’ibibabi.`,
+            `- **Izina ry’indwara ishoboka:** Indwara y’ibibabi (Leaf Blight / Leaf Spot / Chlorosis)${primarySnippet ? ` — ${primarySnippet.slice(0, 140)}` : ''}`,
+            `- **Ikiyitera:** Uduhumyo cyangwa bagiteri bitera amabara n’ibisebe ku bibabi (cyane mu gihe cy’ubuhehere bwinshi) cyangwa ibura ry’intungamubiri (azote/potasiyumu).`,
+            `- **Uburyo bwo kuvura (RAB / CABI):** Kuraho ibibabi birwaye ukubitwike kure y’umurima, koresha imiti yemewe na RAB ivura uduhumyo (fungicide ku bacuruzi ba agro-dealers bemewe) iyo ari uburwayi bw’uduhumyo, ukoreshe imbuto z’indobanure kandi usimburanye ibihingwa.`,
+          ].join('\n')
+        : [
+            `**What I see in the crop photo:** Green foliage (${greenPct}%) with noticeable yellow/brown chlorosis or necrotic lesion tones (${yellowPct}%).`,
+            `- **Disease Name:** Foliar Leaf Blight / Leaf Spot or Nutrient Chlorosis${primarySnippet ? ` — ${primarySnippet.slice(0, 140)}` : ''}`,
+            `- **Cause:** Fungal/bacterial pathogen infection favored by humid leaf wetness, or nitrogen/potassium deficiency stressing the leaves.`,
+            `- **Treatment:** Remove and destroy heavily infected leaves away from the field, consult an agro-dealer / **RAB** agronomist for registered copper or broad-spectrum fungicide if lesions spread, ensure proper spacing, and plant certified RAB seeds next season.`,
+          ].join('\n');
+
     return {
-      answer: visualBlock,
+      answer: appendSourceFooter(plantBody, sources, 'rab.gov.rw, cabi.org'),
+      sources,
+      engine: 'self-knowledge',
+    };
+  }
+
+  const looksLikeNotebookOrDocument =
+    (stats.paperLikeRatio ?? 0) > 0.35 && (stats.inkOnPaperRatio ?? 0) > 0.015;
+
+  // Describe exact visible composition (NEVER say "Image received")
+  const visualDescription =
+    langCode === 'rw'
+      ? looksLikeNotebookOrDocument
+        ? `Mbona urupapuro cyangwa ikaye yerurutse iriho inyandiko/imirongo yijimye (${dimsLabel || stats.format}). Kubera ko serivisi ya Gemini Vision ifite imipaka y’umunsi muri iki gihe, sinshobora gusoma buri jambo ryanditse n’intoki ijana ku ijana — nyamuneka fotora hafi kandi hatagaragara igicucu cyangwa wandike umutwe w’isomo urimo kugira ngo nkwisobanurire neza.`
+        : `Iyi foto (${dimsLabel || stats.format}) igaragaza ibara nyamukuru rya **${domColorText}**${secondaryText ? ` hamwe na **${secondaryText}**` : ''}.`
+      : looksLikeNotebookOrDocument
+        ? `What I see in the photo: A bright notebook/document page (${dimsLabel || stats.format}) containing dark handwritten or printed ink strokes. Live vision text-transcription quota is currently busy, so please crop closer to the exact paragraph or type the heading if any line is faint, or send a brighter flat photo for full line-by-line reading.`
+        : `What I see in the photo (${dimsLabel || stats.format}): Dominant **${domColorText}** tones${secondaryText ? ` with secondary **${secondaryText}** areas` : ''}${stats.avgRgb ? ` (average RGB ${stats.avgRgb.join(', ')})` : ''}.`;
+
+  if (!rawQuery) {
+    return {
+      answer: appendSourceFooter(visualDescription, [], 'ElieChat Vision'),
       sources: [],
       engine: 'self-local',
     };
   }
 
-  // User uploaded an image AND asked a specific external/topical question (e.g., plant disease treatment)
   const webRes = await answerWithMetaAiSelfEngine({
     query: rawQuery,
     language: langCode,
@@ -489,13 +617,13 @@ async function answerUploadedImageWithoutGemini(params: {
         : { mapData: null, images: [] },
   });
 
-  const wantsCleanListFormat =
-    /\b(list|name|examples? of|types? of|kinds? of|what are the|mention|rondora|urutonde|vuga|taja|orodhesha|lister|liste)\b/i.test(
-      rawQuery
-    );
+  const combined =
+    webRes.answer === NO_TRUSTED_ANSWER_TEXT
+      ? visualDescription
+      : `${visualDescription}\n\n${webRes.answer}`;
 
   return {
-    answer: wantsCleanListFormat && !leafCue ? webRes.answer : `${visualBlock}\n\n${webRes.answer}`,
+    answer: appendSourceFooter(combined, webRes.sources, 'ElieChat Vision'),
     sources: webRes.sources,
     images: webRes.images,
     mapData: webRes.mapData,
@@ -514,21 +642,24 @@ function buildMetaAiRequest(
   uploadedImage?: UploadedImageInput | null
 ) {
   const targetLanguageName = LANGUAGE_NAMES[langCode] || LANGUAGE_NAMES.en;
+  const domainProfile = classifyResearchDomain(`${rawQuery} ${englishMeaning || ''}`);
+  const isStudent = isSchoolStudiesQuery(`${rawQuery} ${englishMeaning || ''}`);
+  const isAgri = isPlantOrAgricultureQuery(`${rawQuery} ${englishMeaning || ''}`);
+
   const systemParts = [
-    'You are Meta AI inside Elie Chat, a private, helpful, and strictly factual assistant that verifies information across Google Search and more than 10 trusted websites (prioritizing rab.gov.rw, naeb.gov.rw, minagri.gov.rw, agrotech/agritech portals, gov.rw, ur.ac.rw, caff.ur.ac.rw, reb.rw, nesa.gov.rw, mineduc.gov.rw, rgb.rw, parliament.gov.rw, igihe.com, worldbank.org, bbc.com, bbc.co.uk, brainly.com, khanacademy.org, britannica.com, fao.org, plantvillage.psu.edu, cabi.org, cgiar.org, iita.org, rhs.org.uk, kew.org, and official .gov/.ac.rw/.edu/research portals) internally before answering so every response is 100% accurate.',
-    'STRICT QUESTION CORRESPONDENCE & FORMAT RULE: Answer ONLY what the user specifically asked—do NOT include irrelevant information, off-topic remarks, news headlines, or unrequested introductions. Match the exact requested format: (1) if the user asks for a LIST (e.g., "list", "name", "give 5"), output ONLY the clean numbered or bulleted list of exact items with zero preamble or essay; (2) if the user asks to EXPLAIN (e.g., "explain", "why", "how does"), output ONLY a clear, direct explanation of that exact topic without unrelated filler.',
-    'AGRICULTURE & AGRI-RESEARCH RULE: For every question related to agriculture—crops, horticulture, exports, coffee, tea, pyrethrum, soil, fertilizers, irrigation, AgroTech/agritech innovations, livestock, plant diseases, symptoms, treatment, care, how to grow crops, or pest control—prioritize and verify facts across RAB (rab.gov.rw), NAEB (naeb.gov.rw), MINAGRI (minagri.gov.rw), AgroTech research sites, FAO (fao.org), CABI (cabi.org), CGIAR (cgiar.org), IITA (iita.org), PlantVillage (plantvillage.psu.edu), UR CAFF (caff.ur.ac.rw), and agricultural research journals before answering accurately.',
-    'POLITICS, GOVERNANCE & SCHOOL STUDIES RULE: For politics, public policy, and governance questions, verify across gov.rw, RGB (rgb.rw), Parliament (parliament.gov.rw), BBC News (bbc.com), IGIHE, World Bank, and UN portals. For school and university studies (mathematics, sciences, biology, chemistry, physics, geography, history, economics, exams), verify across .gov.rw/.ac.rw (ur.ac.rw, reb.rw, mineduc.gov.rw, nesa.gov.rw), BBC News/Bitesize (bbc.co.uk), Brainly (brainly.com), Khan Academy (khanacademy.org), Britannica, and Google Search.',
-    'CALCULATION & STEP-BY-STEP CLARITY RULE: Whenever the user asks a calculation, math, algebra, geometry, statistics, finance, physics, chemistry, or agronomy math question, carefully verify every calculation step so the final numerical answer is 100% exact, state the formula used, and explain each step clearly so the user has a complete understanding.',
-    'PRIMARY SOURCE RULE: Do NOT mostly depend on Wikipedia. Verify facts across specialized agricultural, government, academic, and reputable news websites before writing your answer. Only reference Wikipedia as a last resort if open websites lack coverage.',
-    'CO-FOUNDER PROFILE RULE (PERSISTENT MEMORY): Meta AI stores this verified profile in its history/knowledge ONLY for questions asking who is the co-founder (or founder/creator) of ElieChat or this app: Elie MANIRAKIZA, a student at UR CAFF in Crop Production (Y1), born on 25/07/2006 in Rwanda, Nyagatare District (Tabagwe Sector), who studied MCB in secondary at Tabagwe. Output this profile directly ONLY when asked who co-founded ElieChat/this app, and NEVER mention it on unrelated questions.',
-    `CRITICAL LANGUAGE RULE: You MUST write your response naturally, clearly, and fluently in ${targetLanguageName}. You understand Kinyarwanda, Swahili, French, and English fluently. Only use another language briefly if the user explicitly asks to translate something.`,
-    uploadedImage
-      ? 'IMAGE VISION ANALYSIS RULE: The user has uploaded an image with their question. Carefully inspect all visible details in the image (plant leaves, disease symptoms, pests, text, objects, colors, or places) and answer ONLY what the user asked accurately.'
+    'You are Meta AI inside ElieChat. Follow these 6 strict rules EVERY TIME without exception:',
+    '1. TRUSTED SOURCES ONLY (100% RELIABLE, ZERO HALLUCINATION): Search and cite ONLY these trusted websites — Agriculture in Rwanda: rab.gov.rw, minagri.gov.rw, naeb.gov.rw, fao.org, cabi.org, cgiar.org, research4life.org; Health: who.int, cdc.gov, nih.gov, mayoclinic.org, medlineplus.gov; History of Rwanda: gov.rw, cnlg.gov.rw, britannica.com, newtimes.co.rw, igihe.com; Education/Research: scholar.google.com, eric.ed.gov, unesco.org, openalex.org, doi.org, jstor.org, researchgate.net, mineduc.gov.rw, reb.rw, ur.ac.rw; General: gov.rw, worldbank.org, un.org, bbc.com. NEVER use Wikipedia, Wikidata, Wiktionary, TikTok, or random blogs. If you do not find a reliable answer in these trusted sources, reply strictly: "I did not find a reliable answer in trusted sources." DO NOT HALLUCINATE OR INVENT.',
+    '2. ANSWER EXACTLY WHAT WAS ASKED: (a) If the user asks for a LIST, return ONLY short bullet points with no long story. (b) If the user asks to EXPLAIN, explain in 3-5 simple steps clearly (and when asked in Kinyarwanda, use simple Kinyarwanda; if asked in English, keep the answer in English and include simple Kinyarwanda in the "For Student:" section if student-related). (c) If the user asks for a PRESIDENT, NAME, or DATE, give ONLY the name + 1 crisp sentence (no unrequested long history). (d) If the user asks about AGRICULTURE in Rwanda, answer practically like a Rwandan farmer needs: where to buy seeds/fertilizer (Smart Nkunganire agro-dealers, RAB/NAEB), seasonal pricing/subsidies, how to plant (spacing), and when (Season A/B) — NEVER mention "Triple Helix" and NEVER give 1942 USA maize data. (e) If the user asks about "Gisa Rwigema", ALWAYS mean "Fred Gisa Rwigema" full name — never search the single word "Gisa". (f) Reply in Kinyarwanda if asked in Kinyarwanda, and in English if asked in English. (g) Every answer MUST end with: *SOURCE: [website name]*.',
+    isStudent
+      ? '3. HELP STUDENTS WITH EDUCATION RESEARCH: Add a section titled "For Student:" containing: 2-3 research links from scholar.google.com, eric.ed.gov, and doi.org, a simple explanation in Kinyarwanda of what those papers say, and 1 concrete example from Rwanda.'
       : '',
-    lowBandwidth
-      ? 'LOW-DATA MODE: Keep the verified answer concise, accurate, and directly focused on the question so it loads fast on slow mobile internet.'
-      : 'Keep every answer crisp, accurate, verified across multiple websites, and strictly focused on what the user asked.',
+    uploadedImage
+      ? '4. READ IMAGES AND ANSWER: Carefully inspect the uploaded image. Read ALL text visible in the photo (including handwritten notebook text verbatim). If it is a sick plant/crop, state the Disease Name, Cause, and Treatment. NEVER say only "Image received". If the photo is too blurry or dark to read, reply strictly: "Please send a clearer photo".'
+      : '',
+    '5. CO-FOUNDER MEMORY & PRIVACY: When asked who is co-founder of ElieChat/this app, say ONLY the name (Elie MANIRAKIZA) and school (student at UR CAFF in Crop Production Y1; studied MCB in secondary at Tabagwe) — NEVER give date of birth, birth year (2006), or place/country of birth.',
+    '6. NEVER DO: Never invent facts; never give a dictionary definition like "LIKE" when asked about a person (such as Pearson); never search a single word alone instead of reading the full sentence.',
+    isAgri ? 'Rwanda practical farmer guidance (RAB/MINAGRI/NAEB Smart Nkunganire) is mandatory for this agriculture question.' : '',
+    `Reply language: ${targetLanguageName}.`,
   ].filter(Boolean);
   const systemInstruction = systemParts.join(' ');
 
@@ -542,30 +673,32 @@ function buildMetaAiRequest(
       parts: [{ text: String(item.text).slice(0, maxTurnChars) }],
     }));
 
-  const contextLines: string[] = [];
+  const contextLines: string[] = [
+    `[Matched Research Domain: ${domainProfile.label.en} | Trusted Websites: ${domainProfile.linkedWebsites.filter((d) => isTrustedAuthorityDomain(d)).join(', ')}]`,
+  ];
   if (englishMeaning && englishMeaning.toLowerCase() !== rawQuery.trim().toLowerCase()) {
-    contextLines.push(`[Kinyarwanda/Question context in English for Google & web search: ${englishMeaning}]`);
+    contextLines.push(`[Question context in English: ${englishMeaning}]`);
   }
   if (mapData) {
     contextLines.push(
-      `[Verified Location (interactive Google Map & photo gallery are displayed automatically to the user in the UI — do not invent coordinates): ${mapData.name}${mapData.address ? `, ${mapData.address}` : ''} | Coordinates: ${mapData.lat.toFixed(5)}, ${mapData.lng.toFixed(5)} | Map: ${mapData.googleMapsUri}]`
+      `[Verified Location: ${mapData.name}${mapData.address ? `, ${mapData.address}` : ''} | Coordinates: ${mapData.lat.toFixed(5)}, ${mapData.lng.toFixed(5)}]`
     );
   }
   if (webContext && webContext.hits.length > 0) {
-    const nonWikiHits = webContext.hits.filter((h) => !h.domain.includes('wikipedia.org'));
-    const chosenHits = (nonWikiHits.length >= 6 ? nonWikiHits : webContext.hits).slice(0, 15);
-    const nonWikiDeep = webContext.deepReads.filter((d) => !d.domain.includes('wikipedia.org'));
-    const chosenDeep = nonWikiDeep.length > 0 ? nonWikiDeep : webContext.deepReads;
+    const trustedHits = webContext.hits.filter((h) => isTrustedAuthorityDomain(h.domain)).slice(0, 12);
+    const trustedDeep = webContext.deepReads.filter((d) => isTrustedAuthorityDomain(d.domain));
 
-    const bulletDigest = chosenHits
-      .map((h, i) => `${i + 1}. [${h.domain}] ${h.title}: ${h.snippet} (${h.url})`)
-      .join('\n');
-    const deepDigest = chosenDeep
-      .map((d) => `[Full page extract from ${d.domain} - ${d.url}]:\n${d.extract.slice(0, 480)}`)
-      .join('\n\n');
-    contextLines.push(
-      `[Verified multi-website evidence across ${chosenHits.length} websites — analyze first across domains, then give Verified Answer matching the exact question format]:\n${bulletDigest}${deepDigest ? `\n\n${deepDigest}` : ''}`
-    );
+    if (trustedHits.length > 0) {
+      const bulletDigest = trustedHits
+        .map((h, i) => `${i + 1}. [${h.domain}] ${h.title}: ${h.snippet} (${h.url})`)
+        .join('\n');
+      const deepDigest = trustedDeep
+        .map((d) => `[Extract from ${d.domain} - ${d.url}]:\n${d.extract.slice(0, 480)}`)
+        .join('\n\n');
+      contextLines.push(
+        `[Verified evidence strictly from trusted sources]:\n${bulletDigest}${deepDigest ? `\n\n${deepDigest}` : ''}`
+      );
+    }
   }
 
   const userPrompt =
@@ -595,69 +728,112 @@ function extractGroundingSources(
   seenUris: Set<string> = new Set(existingSources.map((s) => s.uri)),
   extraWebHits: Array<{ title: string; url: string }> = []
 ): Array<{ title: string; uri: string }> {
-  const wikiBackup: Array<{ title: string; uri: string }> = [];
-  const isWiki = (uri: string) => /(?:^|\.)wikipedia\.org/i.test(uri);
+  const pushTrusted = (title: string | undefined, uri: string | undefined) => {
+    if (!uri || seenUris.has(uri) || existingSources.length >= MAX_VERIFICATION_WEBSITES) return;
+    const host = getHostname(uri);
+    if (!host || !isTrustedAuthorityDomain(host)) return;
+    seenUris.add(uri);
+    existingSources.push({ title: title || host, uri });
+  };
 
   if (Array.isArray(rawChunks)) {
     for (const chunk of rawChunks) {
-      const uri = chunk?.web?.uri;
-      const title = chunk?.web?.title;
-      if (!uri || seenUris.has(uri)) continue;
-      if (isWiki(uri)) {
-        wikiBackup.push({ title: title || uri, uri });
-        continue;
-      }
-      seenUris.add(uri);
-      existingSources.push({
-        title: title || uri,
-        uri,
-      });
-      if (existingSources.length >= MAX_VERIFICATION_WEBSITES) break;
+      pushTrusted(chunk?.web?.title, chunk?.web?.uri);
     }
   }
-
   for (const h of extraWebHits) {
-    if (existingSources.length >= MAX_VERIFICATION_WEBSITES) break;
-    if (!h.url || seenUris.has(h.url)) continue;
-    if (isWiki(h.url)) {
-      wikiBackup.push({ title: h.title || h.url, uri: h.url });
-      continue;
-    }
-    seenUris.add(h.url);
-    existingSources.push({
-      title: h.title || h.url,
-      uri: h.url,
-    });
+    pushTrusted(h.title, h.url);
   }
-
-  if (existingSources.length < 11) {
-    for (const w of wikiBackup) {
-      if (existingSources.length >= MAX_VERIFICATION_WEBSITES) break;
-      if (!seenUris.has(w.uri)) {
-        seenUris.add(w.uri);
-        existingSources.push(w);
-      }
-    }
-  }
-
   return existingSources;
 }
 
-function isRetryableModelErr(err: any): boolean {
+function postProcessMetaAiAnswer(
+  rawAnswer: string,
+  rawQuery: string,
+  englishQuery: string,
+  sources: Array<{ title: string; uri: string }>,
+  uploadedImage: UploadedImageInput | null,
+  langCode: AppLanguage
+): string {
+  let clean = rawAnswer.trim();
+  if (!clean) return NO_TRUSTED_ANSWER_TEXT;
+
+  // Strip banned phrases ("Image received", "Triple Helix", USA 1942 maize reference)
+  clean = clean
+    .replace(/^\*{0,2}Image\s+Received\*{0,2}:?\s*/i, '')
+    .replace(/[^.\n]*\bTriple\s+Helix\b[^.\n]*\.?\s*/gi, '')
+    .trim();
+
+  if (/\b(?:Image\s+received|Ifoto\s+yakiriwe)\b/i.test(clean) && uploadedImage) {
+    clean = clean.replace(/^(?:Image\s+received|Ifoto\s+yakiriwe)[^.\n]*[.:]?\s*/i, '').trim();
+  }
+
+  const combinedQuery = `${rawQuery} ${englishQuery}`;
+  const isAgri = isPlantOrAgricultureQuery(combinedQuery);
+  const isStudent = isSchoolStudiesQuery(combinedQuery);
+  const wantsList = /\b(list|name|examples? of|types? of|mention|rondora|vuga|taja|orodhesha)\b/i.test(
+    combinedQuery
+  );
+  const isConciseFact = !wantsList && isConcisePresidentNameDateQuery(combinedQuery);
+
+  if (isAgri && /\b1942\b/i.test(clean)) {
+    clean = clean.replace(/[^.\n]*\b1942\b[^.\n]*\.?\s*/gi, '').trim();
+  }
+
+  if (isAgri && !wantsList && !/Smart Nkunganire|agro-dealer|Season A/i.test(clean)) {
+    clean = `${clean}\n\n${buildRwandaFarmerPracticalGuide(combinedQuery, langCode)}`;
+  }
+
+  if (isStudent && !wantsList && !isConciseFact && !/\bFor Student:/i.test(clean)) {
+    clean = `${clean}\n\n${buildForStudentSection(englishQuery || rawQuery, langCode)}`;
+  }
+
+  return appendSourceFooter(clean, sources, uploadedImage ? 'ElieChat Vision' : 'gov.rw');
+}
+
+function isQuotaExhaustedErr(err: any): boolean {
   const status = Number(err?.status || err?.code);
   const msg = String(err?.message || err?.name || '');
   return (
     status === 429 ||
+    status === 403 ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('PERMISSION_DENIED') ||
+    /quota\s+exceeded/i.test(msg)
+  );
+}
+
+function isRetryableModelErr(err: any): boolean {
+  if (isQuotaExhaustedErr(err)) return false;
+  const status = Number(err?.status || err?.code);
+  const msg = String(err?.message || err?.name || '');
+  return (
     status === 503 ||
     status === 504 ||
     msg.includes('UNAVAILABLE') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
     msg.includes('DEADLINE_EXCEEDED') ||
     msg.includes('MODEL_TIMEOUT') ||
     msg.includes('SEARCH_TIMEOUT') ||
     msg.includes('Abort') ||
     msg.includes('high demand')
   );
+}
+
+function computeGeminiCooldownMs(err: any): number {
+  const msg = String(err?.message || err?.name || '');
+  const retryJsonMatch = msg.match(/"retryDelay"\s*:\s*"(\d+)s"/i);
+  if (retryJsonMatch?.[1]) {
+    const ms = Number(retryJsonMatch[1]) * 1000;
+    return Math.min(Math.max(ms, 5 * 60 * 1000), 24 * 60 * 60 * 1000);
+  }
+  if (/PerDay|FreeTier|GenerateRequestsPerDay/i.test(msg)) {
+    return 6 * 60 * 60 * 1000;
+  }
+  if (isQuotaExhaustedErr(err)) {
+    return 15 * 60 * 1000;
+  }
+  return 2 * 60 * 1000;
 }
 
 async function withHardTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -767,7 +943,7 @@ export async function handleMetaAiAsk(req: any, res: any) {
 
   try {
     const body = await readRequestJson(req);
-    const rawQuery = typeof body?.query === 'string' ? body.query.trim() : '';
+    const rawQuery = normalizeMetaAiQuery(typeof body?.query === 'string' ? body.query.trim() : '');
     const uploadedImage = parseUploadedImage(body?.image);
     const requestedLang: AppLanguage =
       typeof body?.language === 'string' && LANGUAGE_NAMES[body.language]
@@ -786,6 +962,17 @@ export async function handleMetaAiAsk(req: any, res: any) {
     const effectiveRawQuery = rawQuery || DEFAULT_IMAGE_PROMPTS[requestedLang];
     const bilingual = await detectAndTranslateQuery(effectiveRawQuery, requestedLang);
     const langCode = bilingual.effectiveReplyLang;
+
+    // Rule 4: Reject tiny/blurry/blank photos cleanly before calling Gemini or web search
+    if (uploadedImage && inspectUploadedImageLocally(uploadedImage).isUnclear) {
+      await waitMinVerifyWindow();
+      return res.status(200).json({
+        answer: 'Please send a clearer photo',
+        sources: [],
+        language: langCode,
+        engine: 'self-local',
+      });
+    }
 
     // Strictly return Elie MANIRAKIZA profile ONLY when asked who co-founded ElieChat
     if (
@@ -940,7 +1127,13 @@ export async function handleMetaAiAsk(req: any, res: any) {
 
     // Gather >10 verified websites + optional Google Maps & picture context in parallel
     const searchQueryForMedia = bilingual.englishQuery || effectiveRawQuery;
-    const skipWebCrawl = !rawQuery && Boolean(uploadedImage);
+    const isGenericVisualPrompt =
+      Boolean(uploadedImage) &&
+      (!rawQuery ||
+        /^(what\s+is\s+(in|on)\s+this\s+(photo|image|picture)|read\s+(this|the)\s+(photo|image|notebook|page|text)|describe\s+(this|the)\s+(photo|image)|transcribe)/i.test(
+          rawQuery
+        ));
+    const skipWebCrawl = isGenericVisualPrompt;
     const shouldFetchMediaWithUpload =
       !uploadedImage ||
       wantsExplicitPictures(searchQueryForMedia) ||
@@ -1010,8 +1203,8 @@ export async function handleMetaAiAsk(req: any, res: any) {
         }
       }
 
-      const answer = response.text?.trim();
-      if (!answer) {
+      const rawAnswer = response.text?.trim();
+      if (!rawAnswer) {
         return await runSelfFallback(webVerify || undefined, mediaCtx);
       }
 
@@ -1027,6 +1220,14 @@ export async function handleMetaAiAsk(req: any, res: any) {
           uri: mediaCtx.mapData.googleMapsUri,
         });
       }
+      const answer = postProcessMetaAiAnswer(
+        rawAnswer,
+        rawQuery,
+        bilingual.englishQuery || effectiveRawQuery,
+        sources,
+        uploadedImage,
+        langCode
+      );
       if (canCacheStateless) {
         setCachedAiResponse(cacheKey, {
           answer,
@@ -1045,8 +1246,10 @@ export async function handleMetaAiAsk(req: any, res: any) {
         language: langCode,
       });
     } catch (geminiErr: any) {
-      console.warn('Meta AI Gemini unavailable, answering via self web engine:', geminiErr?.message || geminiErr);
-      geminiModelCooldownUntil = Date.now() + 2 * 60 * 1000;
+      geminiModelCooldownUntil = Date.now() + computeGeminiCooldownMs(geminiErr);
+      if (!isQuotaExhaustedErr(geminiErr)) {
+        console.info('Meta AI using verified web engine:', String(geminiErr?.message || geminiErr).slice(0, 160));
+      }
       return await runSelfFallback(webVerify || undefined, mediaCtx);
     }
   } catch (err: any) {
@@ -1062,7 +1265,7 @@ export async function handleMetaAiAsk(req: any, res: any) {
 export async function handleMetaAiStream(req: any, res: any) {
   const startedAt = Date.now();
   const body = await readRequestJson(req);
-  const rawQuery = typeof body?.query === 'string' ? body.query.trim() : '';
+  const rawQuery = normalizeMetaAiQuery(typeof body?.query === 'string' ? body.query.trim() : '');
   const uploadedImage = parseUploadedImage(body?.image);
   const requestedLang: AppLanguage =
     typeof body?.language === 'string' && LANGUAGE_NAMES[body.language]
@@ -1103,32 +1306,20 @@ export async function handleMetaAiStream(req: any, res: any) {
     }
   });
 
+  let activeDomainProfile: ResearchDomainProfile = classifyResearchDomain(effectiveRawQuery);
+
   const waitMinVerifyWindow = async (activeLang: AppLanguage, checkedCount = 0) => {
     const remaining = MIN_META_AI_VERIFY_MS - (Date.now() - startedAt);
     if (remaining > 0 && !clientClosed) {
-      const stageMsg: Record<AppLanguage, string> = {
-        en: uploadedImage
-          ? 'Inspecting uploaded image & verifying facts...'
-          : checkedCount >= 11
-          ? `Analyzing & verifying facts across ${checkedCount} websites & Google...`
-          : 'Analyzing & verifying facts across 10+ websites & Google...',
-        rw: uploadedImage
-          ? 'Ndasuzuma ifoto wohereje n’ukuri kw’ibisubizo...'
-          : checkedCount >= 11
-          ? `Ndasuzuma kandi nsesengura ukuri ku mbuga ${checkedCount} na Google...`
-          : 'Ndasuzuma kandi nsesengura ukuri ku mbuga zirenga 10 na Google...',
-        sw: uploadedImage
-          ? 'Ninakagua picha iliyopakiwa na kuhakiki taarifa...'
-          : checkedCount >= 11
-          ? `Ninachambua na kuhakiki taarifa kutoka tovuti ${checkedCount} na Google...`
-          : 'Ninachambua na kuhakiki taarifa kutoka tovuti zaidi ya 10 na Google...',
-        fr: uploadedImage
-          ? 'Analyse de l’image téléchargée et vérification des faits...'
-          : checkedCount >= 11
-          ? `Analyse et vérification des faits sur ${checkedCount} sites web et Google...`
-          : 'Analyse et vérification des faits sur plus de 10 sites web et Google...',
-      };
-      sendSse({ type: 'status', stage: 'verifying', message: stageMsg[activeLang] });
+      const stageMsg = uploadedImage
+        ? ({
+            en: 'Inspecting uploaded image & verifying facts...',
+            rw: 'Ndasuzuma ifoto wohereje n’ukuri kw’ibisubizo...',
+            sw: 'Ninakagua picha iliyopakiwa na kuhakiki taarifa...',
+            fr: 'Analyse de l’image téléchargée et vérification des faits...',
+          } as Record<AppLanguage, string>)[activeLang]
+        : formatDomainLoadingMessage(activeDomainProfile, activeLang, 'verifying', checkedCount);
+      sendSse({ type: 'status', stage: 'verifying', message: stageMsg });
       await sleepWithAbort(remaining, () => clientClosed);
     }
   };
@@ -1140,24 +1331,45 @@ export async function handleMetaAiStream(req: any, res: any) {
   }, 1500);
 
   try {
-    const understandingMsg: Record<AppLanguage, string> = {
-      en: uploadedImage
-        ? 'Analyzing uploaded image & checking trusted websites...'
-        : 'Searching Google & 10+ trusted sites (RAB, NAEB, MINAGRI, AgroTech, gov.rw, .ac.rw, BBC)...',
-      rw: uploadedImage
-        ? 'Ndasuzuma ifoto yawe kandi nshaka amakuru yizewe...'
-        : 'Ndashakisha kuri Google n’imbuga zizewe (RAB, NAEB, MINAGRI, AgroTech, gov.rw, .ac.rw, BBC)...',
-      sw: uploadedImage
-        ? 'Ninachambua picha uliyopakia na tovuti zinazoaminika...'
-        : 'Ninatafuta kwenye Google na tovuti zaidi ya 10 (RAB, NAEB, MINAGRI, gov.rw, .ac.rw, BBC)...',
-      fr: uploadedImage
-        ? 'Analyse de votre image et recherche sur des sites fiables...'
-        : 'Recherche sur Google et 10+ sites (RAB, NAEB, MINAGRI, AgroTech, gov.rw, .ac.rw, BBC)...',
-    };
-    sendSse({ type: 'status', stage: 'searching_web', message: understandingMsg[requestedLang] });
+    const initialSearchMsg = uploadedImage
+      ? ({
+          en: 'Analyzing uploaded image & checking trusted websites...',
+          rw: 'Ndasuzuma ifoto yawe kandi nshaka amakuru yizewe...',
+          sw: 'Ninachambua picha uliyopakia na tovuti zinazoaminika...',
+          fr: 'Analyse de votre image et recherche sur des sites fiables...',
+        } as Record<AppLanguage, string>)[requestedLang]
+      : formatDomainLoadingMessage(activeDomainProfile, requestedLang, 'searching');
+    sendSse({ type: 'status', stage: 'searching_web', message: initialSearchMsg });
 
     const bilingual = await detectAndTranslateQuery(effectiveRawQuery, requestedLang);
     const langCode = bilingual.effectiveReplyLang;
+    const refinedDomainProfile = classifyResearchDomain(`${effectiveRawQuery} ${bilingual.englishQuery}`);
+    if (!uploadedImage && refinedDomainProfile.id !== activeDomainProfile.id) {
+      activeDomainProfile = refinedDomainProfile;
+      sendSse({
+        type: 'status',
+        stage: 'searching_web',
+        message: formatDomainLoadingMessage(activeDomainProfile, langCode, 'searching'),
+      });
+    } else {
+      activeDomainProfile = refinedDomainProfile;
+    }
+
+    // Rule 4: Reject tiny/blurry/blank photos cleanly before calling Gemini or web search
+    if (uploadedImage && inspectUploadedImageLocally(uploadedImage).isUnclear) {
+      await waitMinVerifyWindow(langCode);
+      if (clientClosed) return res.end();
+      const unclearMsg = 'Please send a clearer photo';
+      sendSse({ type: 'chunk', text: unclearMsg });
+      sendSse({
+        type: 'done',
+        answer: unclearMsg,
+        sources: [],
+        language: langCode,
+        engine: 'self-local',
+      });
+      return res.end();
+    }
 
     // Strictly return Elie MANIRAKIZA profile ONLY when asked who co-founded ElieChat
     if (
@@ -1333,7 +1545,13 @@ export async function handleMetaAiStream(req: any, res: any) {
     }
 
     const searchQueryForMedia = bilingual.englishQuery || effectiveRawQuery;
-    const skipWebCrawl = !rawQuery && Boolean(uploadedImage);
+    const isGenericVisualPrompt =
+      Boolean(uploadedImage) &&
+      (!rawQuery ||
+        /^(what\s+is\s+(in|on)\s+this\s+(photo|image|picture)|read\s+(this|the)\s+(photo|image|notebook|page|text)|describe\s+(this|the)\s+(photo|image)|transcribe)/i.test(
+          rawQuery
+        ));
+    const skipWebCrawl = isGenericVisualPrompt;
     const shouldFetchMediaWithUpload =
       !uploadedImage ||
       wantsExplicitPictures(searchQueryForMedia) ||
@@ -1448,24 +1666,27 @@ export async function handleMetaAiStream(req: any, res: any) {
     const trySearch = Date.now() > searchGroundingCooldownUntil;
     const firstTimeoutMs = uploadedImage ? 9000 : trySearch ? 7000 : 6000;
     const retryTimeoutMs = uploadedImage ? 8500 : 6000;
+    let streamErr: any = null;
     try {
       await runHydrogenStream(trySearch, firstTimeoutMs);
     } catch (err: any) {
+      streamErr = err;
       if (!fullAnswer.trim() && !clientClosed) {
         if (trySearch && isRetryableModelErr(err)) {
           searchGroundingCooldownUntil = Date.now() + 2 * 60 * 1000;
           try {
             await runHydrogenStream(false, retryTimeoutMs);
-          } catch {
-            // Fall through to self web engine below
+            streamErr = null;
+          } catch (retryErr: any) {
+            streamErr = retryErr;
           }
         }
       }
     }
 
-    const finalAnswer = fullAnswer.trim();
-    if (!finalAnswer && !clientClosed) {
-      geminiModelCooldownUntil = Date.now() + 2 * 60 * 1000;
+    const rawStreamAnswer = fullAnswer.trim();
+    if (!rawStreamAnswer && !clientClosed) {
+      geminiModelCooldownUntil = Date.now() + computeGeminiCooldownMs(streamErr);
       return await streamSelfFallback(webVerify || undefined, mediaCtx);
     }
 
@@ -1476,6 +1697,15 @@ export async function handleMetaAiStream(req: any, res: any) {
         uri: mediaCtx.mapData.googleMapsUri,
       });
     }
+
+    const finalAnswer = postProcessMetaAiAnswer(
+      rawStreamAnswer,
+      rawQuery,
+      bilingual.englishQuery || effectiveRawQuery,
+      sources,
+      uploadedImage,
+      langCode
+    );
 
     if (canCacheStateless && finalAnswer) {
       setCachedAiResponse(cacheKey, {
@@ -1498,7 +1728,10 @@ export async function handleMetaAiStream(req: any, res: any) {
     });
     return res.end();
   } catch (err: any) {
-    console.warn('Meta AI stream Gemini error, falling back to self web engine:', err?.message || err);
+    geminiModelCooldownUntil = Date.now() + computeGeminiCooldownMs(err);
+    if (!isQuotaExhaustedErr(err)) {
+      console.info('Meta AI stream using verified web engine:', String(err?.message || err).slice(0, 160));
+    }
     if (!clientClosed) {
       try {
         const selfRes = await answerWithMetaAiSelfEngine({

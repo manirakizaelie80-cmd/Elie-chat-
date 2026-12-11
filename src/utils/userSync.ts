@@ -1,18 +1,25 @@
-import { collection, doc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
-import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
+import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import {
+  db,
+  handleFirestoreError,
+  isFirebaseSessionAuthenticated,
+  isQuotaSaverActive,
+  OperationType,
+} from '../firebase';
 import { User } from '../types';
 
-const lastProfileSignatureByUser = new Map<string, string>();
+const lastPublicSigByUser = new Map<string, string>();
+const lastPrivateSigByUser = new Map<string, string>();
 const lastPresenceWriteAtByUser = new Map<string, number>();
-const HEARTBEAT_MIN_GAP_MS = 600_000; // 10 minutes between Firestore heartbeats (PeerMesh keeps live status instant)
+const HEARTBEAT_MIN_GAP_MS = 900_000; // 15 minutes between Firestore heartbeats to maximize daily write quota
 
-function getStoredSig(userId: string): string | undefined {
-  const mem = lastProfileSignatureByUser.get(userId);
+function getStoredSig(cache: Map<string, string>, storagePrefix: string, userId: string): string | undefined {
+  const mem = cache.get(userId);
   if (mem !== undefined) return mem;
   try {
-    const raw = localStorage.getItem(`elie_user_sig_v1_${userId}`);
+    const raw = localStorage.getItem(`${storagePrefix}${userId}`);
     if (raw) {
-      lastProfileSignatureByUser.set(userId, raw);
+      cache.set(userId, raw);
       return raw;
     }
   } catch {
@@ -25,7 +32,7 @@ function getStoredWriteAt(userId: string): number {
   const mem = lastPresenceWriteAtByUser.get(userId);
   if (mem !== undefined) return mem;
   try {
-    const raw = Number(localStorage.getItem(`elie_user_write_ts_v1_${userId}`) || 0);
+    const raw = Number(localStorage.getItem(`elie_user_write_ts_v2_${userId}`) || 0);
     if (Number.isFinite(raw) && raw > 0) {
       lastPresenceWriteAtByUser.set(userId, raw);
       return raw;
@@ -36,12 +43,21 @@ function getStoredWriteAt(userId: string): number {
   return 0;
 }
 
-function recordUserWrite(userId: string, sig: string, now: number) {
-  lastProfileSignatureByUser.set(userId, sig);
+function recordPublicWrite(userId: string, sig: string, now: number) {
+  lastPublicSigByUser.set(userId, sig);
   lastPresenceWriteAtByUser.set(userId, now);
   try {
-    localStorage.setItem(`elie_user_sig_v1_${userId}`, sig);
-    localStorage.setItem(`elie_user_write_ts_v1_${userId}`, String(now));
+    localStorage.setItem(`elie_user_pub_sig_v2_${userId}`, sig);
+    localStorage.setItem(`elie_user_write_ts_v2_${userId}`, String(now));
+  } catch {
+    // ignore
+  }
+}
+
+function recordPrivateWrite(userId: string, sig: string) {
+  lastPrivateSigByUser.set(userId, sig);
+  try {
+    localStorage.setItem(`elie_user_priv_sig_v2_${userId}`, sig);
   } catch {
     // ignore
   }
@@ -53,24 +69,50 @@ function sanitizeAvatarForUserDoc(avatar?: string): string | undefined {
   if (avatar.startsWith('data:') && avatar.length > 8192) {
     return undefined;
   }
-  return avatar;
+  return avatar.slice(0, 500000);
 }
 
-function computeProfileSignature(user: User, peerId?: string): string {
+function computePublicSignature(user: User, peerId?: string): string {
   return JSON.stringify({
     name: user.name || '',
     username: user.username || '',
     avatar: sanitizeAvatarForUserDoc(user.avatar) || '',
-    email: user.email || '',
     status: user.status || 'online',
     customStatus: user.customStatus || '',
     peerId: peerId || user.peerId || '',
-    contacts: user.contacts || [],
-    blockedUserIds: user.blockedUserIds || [],
+  });
+}
+
+function computePrivateSignature(user: User): string {
+  return JSON.stringify({
+    email: user.email || '',
+    contacts: (user.contacts || []).slice(0, 200),
+    blockedUserIds: (user.blockedUserIds || []).slice(0, 200),
     privacySettings: user.privacySettings || null,
-    readReceiptsEnabled: user.readReceiptsEnabled,
+    readReceiptsEnabled: user.readReceiptsEnabled ?? true,
     location: user.location || null,
   });
+}
+
+export async function loadPrivateUserInfo(userId: string): Promise<Partial<User> | null> {
+  if (!isFirebaseSessionAuthenticated(userId) || isQuotaSaverActive()) return null;
+  const path = `users/${userId}/private/info`;
+  try {
+    const snap = await getDoc(doc(db, 'users', userId, 'private', 'info'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return {
+      email: typeof d.email === 'string' ? d.email : undefined,
+      readReceiptsEnabled: typeof d.readReceiptsEnabled === 'boolean' ? d.readReceiptsEnabled : undefined,
+      contacts: Array.isArray(d.contacts) ? d.contacts : undefined,
+      blockedUserIds: Array.isArray(d.blockedUserIds) ? d.blockedUserIds : undefined,
+      privacySettings: d.privacySettings || undefined,
+      location: d.location || undefined,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+    return null;
+  }
 }
 
 export async function saveUserRealtime(
@@ -79,23 +121,27 @@ export async function saveUserRealtime(
   options?: { forceFullProfile?: boolean; isHeartbeat?: boolean }
 ): Promise<void> {
   if (!user || !user.id) return;
+  if (!isFirebaseSessionAuthenticated(user.id)) return;
   if (isQuotaSaverActive()) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   const now = Date.now();
-  const path = `users/${user.id}`;
+  const pubPath = `users/${user.id}`;
+  const privPath = `users/${user.id}/private/info`;
   const isOffline = user.status === 'offline';
-  const profileSig = computeProfileSignature(user, peerId);
-  const prevSig = getStoredSig(user.id);
+  const pubSig = computePublicSignature(user, peerId);
+  const privSig = computePrivateSignature(user);
+  const prevPubSig = getStoredSig(lastPublicSigByUser, 'elie_user_pub_sig_v2_', user.id);
+  const prevPrivSig = getStoredSig(lastPrivateSigByUser, 'elie_user_priv_sig_v2_', user.id);
   const prevWriteAt = getStoredWriteAt(user.id);
 
-  // Skip Firestore offline write when closing tab if a recent presence write exists (PeerMesh updates immediately)
+  // Skip Firestore offline write when closing tab if a recent presence write exists
   if (isOffline && !options?.forceFullProfile) {
     if (now - prevWriteAt < HEARTBEAT_MIN_GAP_MS) {
       return;
     }
     try {
-      recordUserWrite(user.id, profileSig, now);
+      recordPublicWrite(user.id, pubSig, now);
       await updateDoc(doc(db, 'users', user.id), {
         status: 'offline',
         lastSeen: now,
@@ -106,81 +152,90 @@ export async function saveUserRealtime(
     return;
   }
 
-  // Throttle repetitive no-op writes across reloads and background intervals when profile fields haven't changed
-  if (!options?.forceFullProfile && prevSig === profileSig) {
-    if (now - prevWriteAt < HEARTBEAT_MIN_GAP_MS) {
-      return;
+  // Throttle repetitive no-op heartbeats (every 15 minutes, 2 fields only)
+  if (!options?.forceFullProfile && prevPubSig === pubSig) {
+    if (now - prevWriteAt >= HEARTBEAT_MIN_GAP_MS) {
+      try {
+        recordPublicWrite(user.id, pubSig, now);
+        await updateDoc(doc(db, 'users', user.id), {
+          status: user.status || 'online',
+          lastActive: now,
+        });
+      } catch (err: any) {
+        if (err?.code !== 'not-found') {
+          handleFirestoreError(err, OperationType.WRITE, pubPath);
+        }
+      }
     }
-
-    // Minimal heartbeat write (2 fields only) avoids rewriting arrays & reduces update unit payload
+  } else {
+    // Public non-PII profile document ONLY (strictly no email/location/contacts/privacySettings)
     try {
-      recordUserWrite(user.id, profileSig, now);
-      await updateDoc(doc(db, 'users', user.id), {
+      const publicData: Record<string, any> = {
+        id: user.id,
+        name: user.name.slice(0, 100),
         status: user.status || 'online',
         lastActive: now,
-      });
-      return;
-    } catch (err: any) {
-      if (err?.code !== 'not-found') {
-        handleFirestoreError(err, OperationType.WRITE, path);
-        return;
+      };
+      if (isOffline) {
+        publicData.lastSeen = now;
+      } else if (user.lastSeen) {
+        publicData.lastSeen = user.lastSeen;
       }
+      const compactAvatar = sanitizeAvatarForUserDoc(user.avatar);
+      if (compactAvatar) publicData.avatar = compactAvatar;
+      if (user.username) publicData.username = user.username.slice(0, 50);
+      if (user.customStatus !== undefined) publicData.customStatus = user.customStatus.slice(0, 150);
+      if (peerId) publicData.peerId = peerId.slice(0, 150);
+      if (!prevPubSig && user.createdAt) {
+        publicData.createdAt = user.createdAt;
+      }
+
+      recordPublicWrite(user.id, pubSig, now);
+      await setDoc(doc(db, 'users', user.id), publicData, { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, pubPath);
     }
   }
 
-  try {
-    const data: Record<string, any> = {
-      id: user.id,
-      name: user.name,
-      status: user.status || 'online',
-      lastActive: now,
-    };
-
-    if (isOffline) {
-      data.lastSeen = now;
-    } else if (user.lastSeen) {
-      data.lastSeen = user.lastSeen;
-    }
-
-    const compactAvatar = sanitizeAvatarForUserDoc(user.avatar);
-    if (compactAvatar) data.avatar = compactAvatar;
-    if (user.email) data.email = user.email;
-    if (user.username) data.username = user.username;
-    if (user.customStatus !== undefined) data.customStatus = user.customStatus;
-    if (peerId) data.peerId = peerId;
-    if (Array.isArray(user.contacts) && user.contacts.length > 0) data.contacts = user.contacts;
-    if (Array.isArray(user.blockedUserIds) && user.blockedUserIds.length > 0) data.blockedUserIds = user.blockedUserIds;
-    if (user.privacySettings) data.privacySettings = user.privacySettings;
-    if (user.readReceiptsEnabled !== undefined) data.readReceiptsEnabled = user.readReceiptsEnabled;
-    if (user.createdAt) data.createdAt = user.createdAt;
-    if (user.location) {
-      data.location = {
-        city: user.location.city,
-        country: user.location.country,
-        flag: user.location.flag,
-        timezone: user.location.timezone,
-        lat: user.location.lat,
-        lng: user.location.lng,
+  // Owner-only PII subcollection (email, location, contacts, blockedUserIds, privacySettings)
+  if (options?.forceFullProfile || prevPrivSig !== privSig) {
+    try {
+      const privateData: Record<string, any> = {
+        id: 'info',
+        updatedAt: now,
       };
+      if (user.email) privateData.email = user.email.slice(0, 150);
+      if (Array.isArray(user.contacts)) privateData.contacts = user.contacts.slice(0, 200);
+      if (Array.isArray(user.blockedUserIds)) privateData.blockedUserIds = user.blockedUserIds.slice(0, 200);
+      if (user.privacySettings) privateData.privacySettings = user.privacySettings;
+      if (user.readReceiptsEnabled !== undefined) privateData.readReceiptsEnabled = user.readReceiptsEnabled;
+      if (user.location) {
+        privateData.location = {
+          city: user.location.city,
+          country: user.location.country,
+          flag: user.location.flag,
+          timezone: user.location.timezone,
+          lat: user.location.lat,
+          lng: user.location.lng,
+        };
+      }
+
+      recordPrivateWrite(user.id, privSig);
+      await setDoc(doc(db, 'users', user.id, 'private', 'info'), privateData, { merge: true });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, privPath);
     }
-
-    recordUserWrite(user.id, profileSig, now);
-
-    await setDoc(doc(db, 'users', user.id), data, { merge: true });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
 /**
  * Computes a user's live presence status automatically based on their lastActive timestamp.
- * Relaxed 10-minute Firestore heartbeat window keeps write units near zero while PeerMesh handles live status.
  */
 export function computeUserLiveStatus(
   user: User,
   now: number = Date.now()
 ): { status: User['status']; isOnline: boolean } {
-  if (user.privacySettings?.showOnlineStatus === 'nobody') {
+  if (user.privacySettings?.showOnlineStatus === 'nobody' || user.privacySettings?.showOnlineStatus === false) {
     return { status: 'offline', isOnline: false };
   }
 
@@ -204,79 +259,23 @@ export function computeUserLiveStatus(
 
   const diffMs = now - lastActive;
 
-  // Active within 13 minutes (covering 10-min heartbeat + jitter)
-  if (diffMs < 780_000) {
+  // Active within 18 minutes (covering 15-min heartbeat + jitter)
+  if (diffMs < 1_080_000) {
     if (user.status === 'busy') return { status: 'busy', isOnline: true };
     if (user.status === 'away') return { status: 'away', isOnline: true };
     return { status: 'online', isOnline: true };
   }
 
-  // Idle / backgrounded: between 13m and 20m
-  if (diffMs < 1_200_000) {
+  if (diffMs < 1_500_000) {
     return { status: 'away', isOnline: true };
   }
 
-  // Inactive / disconnected: past 20 minutes
   return { status: 'offline', isOnline: false };
 }
 
-export function subscribeUsersRealtime(onUsersUpdate: (users: User[]) => void): () => void {
-  const path = 'users';
-  try {
-    const usersCol = collection(db, path);
-    const unsubscribe = onSnapshot(
-      usersCol,
-      (snapshot) => {
-        const usersList: User[] = [];
-        const now = Date.now();
-
-        snapshot.forEach((docSnap) => {
-          const d = docSnap.data();
-          if (d && d.id && d.name) {
-            const rawUser: User = {
-              id: d.id,
-              name: d.name,
-              username: d.username,
-              avatar: d.avatar || '',
-              email: d.email,
-              status: d.status || 'online',
-              customStatus: d.customStatus,
-              location: d.location,
-              peerId: d.peerId,
-              contacts: Array.isArray(d.contacts) ? d.contacts : [],
-              blockedUserIds: Array.isArray(d.blockedUserIds) ? d.blockedUserIds : [],
-              privacySettings: d.privacySettings,
-              readReceiptsEnabled: d.readReceiptsEnabled,
-              createdAt: d.createdAt,
-              lastActive: typeof d.lastActive === 'number' ? d.lastActive : 0,
-              lastSeen:
-                typeof d.lastSeen === 'number'
-                  ? d.lastSeen
-                  : typeof d.lastActive === 'number'
-                  ? d.lastActive
-                  : 0,
-            };
-
-            const live = computeUserLiveStatus(rawUser, now);
-
-            usersList.push({
-              ...rawUser,
-              status: live.status,
-            });
-          }
-        });
-
-        onUsersUpdate(usersList);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, path);
-      }
-    );
-    return unsubscribe;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-    return () => {};
-  }
+export function subscribeUsersRealtime(_onUsersUpdate: (users: User[]) => void): () => void {
+  // Blanket directory listing disabled for Zero-Trust privacy; approved contacts load via contactSync
+  return () => {};
 }
 
 export function countOnlineUsers(users: User[], now: number = Date.now()): number {

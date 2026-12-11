@@ -71,7 +71,14 @@ export interface QuotaStatus {
 const QUOTA_COOLDOWN_MS = 15 * 60 * 1000; // 15-minute pause before auto-allowing background writes again
 const QUOTA_STORAGE_KEY = 'elie_firestore_quota_pause_until_v2';
 const CONN_CHECKED_STORAGE_KEY = 'elie_fb_conn_checked_at_v2';
-const CONN_CHECK_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const CONN_CHECK_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours to conserve daily read quota
+
+export function isFirebaseSessionAuthenticated(expectedUserId?: string): boolean {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return false;
+  if (expectedUserId && uid !== expectedUserId) return false;
+  return true;
+}
 
 type QuotaListener = (status: QuotaStatus) => void;
 const quotaListeners = new Set<QuotaListener>();
@@ -206,8 +213,9 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   }
 }
 
-// Test connection on boot (cached 6h & respects active quota saver / offline state)
+// Test connection on boot for authenticated sessions (cached 12h & respects quota saver / offline state)
 export async function testConnection(force = false) {
+  if (!force && !isFirebaseSessionAuthenticated()) return;
   if (!force && isQuotaSaverActive()) return;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
   try {

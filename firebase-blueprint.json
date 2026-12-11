@@ -2,7 +2,7 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "User profile, presence and location information for Elie Chat users.",
+      "description": "Public profile and presence information for Elie Chat discovery (zero PII).",
       "type": "object",
       "properties": {
         "id": {
@@ -26,11 +26,6 @@
           "description": "Avatar image URL or path",
           "maxLength": 500000
         },
-        "email": {
-          "type": "string",
-          "description": "User email address if authenticated via Firebase Auth",
-          "maxLength": 150
-        },
         "status": {
           "type": "string",
           "description": "Real-time presence status",
@@ -40,10 +35,6 @@
           "type": "string",
           "description": "Custom status tagline",
           "maxLength": 150
-        },
-        "readReceiptsEnabled": {
-          "type": "boolean",
-          "description": "Whether read receipts are transmitted to messaging peers"
         },
         "peerId": {
           "type": "string",
@@ -61,41 +52,53 @@
         "createdAt": {
           "type": "number",
           "description": "Timestamp in milliseconds of user account registration"
+        }
+      },
+      "required": ["id", "name", "status"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII and privacy settings isolated from public user documents.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address",
+          "maxLength": 150
+        },
+        "readReceiptsEnabled": {
+          "type": "boolean",
+          "description": "Whether read receipts are transmitted to messaging peers"
         },
         "contacts": {
           "type": "array",
-          "description": "List of user IDs who are approved contacts for private communication",
+          "description": "Approved contact user IDs (max 200)",
           "items": { "type": "string", "maxLength": 128 }
         },
         "blockedUserIds": {
           "type": "array",
-          "description": "List of user IDs blocked by this user",
+          "description": "Blocked user IDs (max 200)",
           "items": { "type": "string", "maxLength": 128 }
         },
         "privacySettings": {
           "type": "object",
-          "description": "User privacy controls for discovery and contact requests",
-          "properties": {
-            "whoCanContactMe": { "type": "string", "enum": ["anyone", "contacts_only"] },
-            "showOnlineStatus": { "type": "boolean" },
-            "showLastSeen": { "type": "boolean" },
-            "profileVisibility": { "type": "string", "enum": ["public", "contacts"] }
-          }
+          "description": "Owner privacy controls"
         },
         "location": {
           "type": "object",
-          "description": "Geographical location coordinates and country flag",
-          "properties": {
-            "city": { "type": "string", "maxLength": 100 },
-            "country": { "type": "string", "maxLength": 100 },
-            "flag": { "type": "string", "maxLength": 10 },
-            "timezone": { "type": "string", "maxLength": 50 },
-            "lat": { "type": "number" },
-            "lng": { "type": "number" }
-          }
+          "description": "Owner geographical location coordinates"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last update timestamp"
         }
       },
-      "required": ["id", "name", "status"]
+      "required": ["id"]
     },
     "Username": {
       "title": "Username",
@@ -165,7 +168,7 @@
         },
         "isPrivate": {
           "type": "boolean",
-          "description": "Flag determining whether group is private (requires invitation/approval) or public"
+          "description": "Flag determining whether group is private or public"
         },
         "requiresApproval": {
           "type": "boolean",
@@ -174,7 +177,7 @@
         "icon": {
           "type": "string",
           "description": "Custom emoji or icon identifier",
-          "maxLength": 10
+          "maxLength": 16
         },
         "category": {
           "type": "string",
@@ -183,26 +186,17 @@
         },
         "memberIds": {
           "type": "array",
-          "description": "List of user IDs who are authorized members of this group",
+          "description": "List of user IDs who are authorized members of this group (max 100)",
           "items": { "type": "string", "maxLength": 128 }
         },
         "adminIds": {
           "type": "array",
-          "description": "List of user IDs with administrative privileges in this group",
+          "description": "List of user IDs with administrative privileges in this group (max 20)",
           "items": { "type": "string", "maxLength": 128 }
         },
         "activeCall": {
           "type": "object",
-          "description": "Optional active live stage call metadata for group rooms",
-          "properties": {
-            "callId": { "type": "string", "maxLength": 128 },
-            "callType": { "type": "string", "enum": ["audio", "video"] },
-            "startedAt": { "type": "number" },
-            "participants": {
-              "type": "array",
-              "items": { "type": "string", "maxLength": 128 }
-            }
-          }
+          "description": "Optional active live stage call metadata for group rooms"
         }
       },
       "required": ["id", "name", "type", "createdById", "createdAt"]
@@ -220,7 +214,7 @@
         },
         "conversationId": {
           "type": "string",
-          "description": "Conversation thread identifier (room_{roomId} or userA__userB sorted)",
+          "description": "Conversation thread identifier (room__roomId or userA__userB sorted)",
           "maxLength": 150
         },
         "targetId": {
@@ -231,6 +225,15 @@
         "isGroup": {
           "type": "boolean",
           "description": "Flag indicating group room vs private 1-on-1 direct message"
+        },
+        "isPrivateRoom": {
+          "type": "boolean",
+          "description": "Whether the target group room is private"
+        },
+        "participantIds": {
+          "type": "array",
+          "description": "Participant user IDs authorized to view this message (DM pair or private room members, max 100)",
+          "items": { "type": "string", "maxLength": 128 }
         },
         "senderId": {
           "type": "string",
@@ -255,7 +258,7 @@
         "mediaUrl": {
           "type": "string",
           "description": "Optional image or attachment data/URL",
-          "maxLength": 2000
+          "maxLength": 1000000
         },
         "mediaType": {
           "type": "string",
@@ -273,18 +276,18 @@
         },
         "storagePath": {
           "type": "string",
-          "description": "Firebase Storage object path for resumable large document management",
+          "description": "Firebase Storage object path",
           "maxLength": 500
         },
         "mimeType": {
           "type": "string",
-          "description": "Accurate MIME content type for documents and media playback",
+          "description": "Accurate MIME content type",
           "maxLength": 150
         },
         "voiceAudio": {
           "type": "string",
-          "description": "Optional recorded voice note audio base64/URL",
-          "maxLength": 500000
+          "description": "Optional recorded voice note audio data/URL",
+          "maxLength": 1000000
         },
         "voiceDuration": {
           "type": "number",
@@ -295,14 +298,22 @@
           "description": "Delivery status of the message",
           "enum": ["sent", "delivered", "read"]
         },
+        "reactions": {
+          "type": "object",
+          "description": "Emoji reaction map"
+        },
+        "replyTo": {
+          "type": "object",
+          "description": "Replied message snippet"
+        },
         "readBy": {
           "type": "array",
-          "description": "List of user IDs who have opened and read this message",
+          "description": "List of user IDs who read this message (max 100)",
           "items": { "type": "string", "maxLength": 128 }
         },
         "readAt": {
           "type": "number",
-          "description": "Timestamp in milliseconds when recipient read the message"
+          "description": "Timestamp when recipient read the message"
         },
         "timestamp": {
           "type": "number",
@@ -316,23 +327,17 @@
       "description": "Invitations sent by group members/admins to other users",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Unique invitation ID",
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "maxLength": 128
-        },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "groupId": { "type": "string", "maxLength": 128 },
         "groupName": { "type": "string", "maxLength": 100 },
-        "groupIcon": { "type": "string", "maxLength": 10 },
+        "groupIcon": { "type": "string", "maxLength": 16 },
+        "groupOwnerId": { "type": "string", "maxLength": 128 },
+        "groupAdminIds": { "type": "array", "items": { "type": "string", "maxLength": 128 } },
         "inviterId": { "type": "string", "maxLength": 128 },
         "inviterName": { "type": "string", "maxLength": 100 },
         "inviteeId": { "type": "string", "maxLength": 128 },
         "inviteeName": { "type": "string", "maxLength": 100 },
-        "status": {
-          "type": "string",
-          "enum": ["pending", "accepted", "declined", "revoked"]
-        },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "revoked"] },
         "createdAt": { "type": "number" },
         "respondedAt": { "type": "number" },
         "revokedBy": { "type": "string", "maxLength": 128 },
@@ -345,21 +350,15 @@
       "description": "Requests from users to join private/moderated groups",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Unique request ID",
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "maxLength": 128
-        },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "groupId": { "type": "string", "maxLength": 128 },
         "groupName": { "type": "string", "maxLength": 100 },
+        "groupOwnerId": { "type": "string", "maxLength": 128 },
+        "groupAdminIds": { "type": "array", "items": { "type": "string", "maxLength": 128 } },
         "requesterId": { "type": "string", "maxLength": 128 },
         "requesterName": { "type": "string", "maxLength": 100 },
-        "requesterAvatar": { "type": "string", "maxLength": 1000 },
-        "status": {
-          "type": "string",
-          "enum": ["pending", "approved", "rejected"]
-        },
+        "requesterAvatar": { "type": "string", "maxLength": 500000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "createdAt": { "type": "number" },
         "reviewedBy": { "type": "string", "maxLength": 128 },
         "reviewedAt": { "type": "number" }
@@ -371,12 +370,7 @@
       "description": "Real-time in-app alerts for messages, invitations, and join request decisions",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Unique notification ID",
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "maxLength": 128
-        },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "recipientId": { "type": "string", "maxLength": 128 },
         "type": {
           "type": "string",
@@ -398,107 +392,51 @@
       "description": "WebRTC real-time voice and video call session coordination.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Unique call session ID",
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "maxLength": 128
-        },
-        "callerId": {
-          "type": "string",
-          "description": "User ID of caller",
-          "maxLength": 128
-        },
-        "callerName": {
-          "type": "string",
-          "description": "Name of caller",
-          "maxLength": 100
-        },
-        "callerAvatar": {
-          "type": "string",
-          "description": "Avatar of caller",
-          "maxLength": 1000
-        },
-        "receiverId": {
-          "type": "string",
-          "description": "User ID of receiver",
-          "maxLength": 128
-        },
-        "isGroup": {
-          "type": "boolean",
-          "description": "Flag indicating group call vs 1-on-1 call"
-        },
-        "type": {
-          "type": "string",
-          "description": "Audio voice vs video call",
-          "enum": ["audio", "video"]
-        },
-        "status": {
-          "type": "string",
-          "description": "Current call connection state",
-          "enum": ["calling", "ringing", "accepted", "rejected", "busy", "ended"]
-        },
-        "offer": {
-          "type": "object",
-          "description": "WebRTC SDP offer payload"
-        },
-        "answer": {
-          "type": "object",
-          "description": "WebRTC SDP answer payload"
-        },
-        "renegotiateBy": {
-          "type": "string",
-          "enum": ["caller", "receiver"],
-          "description": "Tracks which participant initiated a mid-call SDP renegotiation"
-        },
-        "callerMuted": {
-          "type": "boolean",
-          "description": "Whether the caller has muted their microphone"
-        },
-        "callerCameraOff": {
-          "type": "boolean",
-          "description": "Whether the caller has turned off their camera"
-        },
-        "receiverMuted": {
-          "type": "boolean",
-          "description": "Whether the receiver has muted their microphone"
-        },
-        "receiverCameraOff": {
-          "type": "boolean",
-          "description": "Whether the receiver has turned off their camera"
-        },
-        "createdAt": {
-          "type": "number",
-          "description": "Timestamp when call initiated"
-        },
-        "endedAt": {
-          "type": "number",
-          "description": "Timestamp when call ended"
-        }
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "callerId": { "type": "string", "maxLength": 128 },
+        "callerName": { "type": "string", "maxLength": 100 },
+        "callerAvatar": { "type": "string", "maxLength": 500000 },
+        "receiverId": { "type": "string", "maxLength": 128 },
+        "isGroup": { "type": "boolean" },
+        "type": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["calling", "ringing", "accepted", "rejected", "busy", "ended"] },
+        "offer": { "type": "object" },
+        "answer": { "type": "object" },
+        "renegotiateBy": { "type": "string", "enum": ["caller", "receiver"] },
+        "callerMuted": { "type": "boolean" },
+        "callerCameraOff": { "type": "boolean" },
+        "receiverMuted": { "type": "boolean" },
+        "receiverCameraOff": { "type": "boolean" },
+        "createdAt": { "type": "number" },
+        "endedAt": { "type": "number" }
       },
       "required": ["id", "callerId", "callerName", "receiverId", "type", "status", "createdAt"]
+    },
+    "CallCandidate": {
+      "title": "CallCandidate",
+      "description": "WebRTC ICE signaling candidate for an active call",
+      "type": "object",
+      "properties": {
+        "candidate": { "type": "string", "maxLength": 2000 },
+        "sdpMid": { "type": "string", "maxLength": 128 },
+        "sdpMLineIndex": { "type": "number" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["candidate", "createdAt"]
     },
     "ContactRequest": {
       "title": "ContactRequest",
       "description": "Contact connection requests between users for private communication authorization",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Unique request ID",
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "maxLength": 128
-        },
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
         "senderId": { "type": "string", "maxLength": 128 },
         "senderName": { "type": "string", "maxLength": 100 },
         "senderUsername": { "type": "string", "maxLength": 50 },
         "senderAvatar": { "type": "string", "maxLength": 500000 },
         "receiverId": { "type": "string", "maxLength": 128 },
         "receiverUsername": { "type": "string", "maxLength": 50 },
-        "status": {
-          "type": "string",
-          "enum": ["pending", "accepted", "rejected"]
-        },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
         "createdAt": { "type": "number" },
         "respondedAt": { "type": "number" }
       },
@@ -509,43 +447,15 @@
       "description": "Permanent contact relationship between two registered users in Elie Chat.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Unique contact relationship ID (e.g. userId_contactId)",
-          "maxLength": 128
-        },
-        "userId": {
-          "type": "string",
-          "description": "The user who owns this contact entry",
-          "maxLength": 128
-        },
-        "contactId": {
-          "type": "string",
-          "description": "The target contact user ID",
-          "maxLength": 128
-        },
-        "contactName": {
-          "type": "string",
-          "maxLength": 100
-        },
-        "contactUsername": {
-          "type": "string",
-          "maxLength": 50
-        },
-        "contactAvatar": {
-          "type": "string",
-          "maxLength": 500000
-        },
-        "status": {
-          "type": "string",
-          "enum": ["active", "blocked"]
-        },
-        "createdAt": {
-          "type": "number"
-        },
-        "updatedAt": {
-          "type": "number"
-        }
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "contactId": { "type": "string", "maxLength": 128 },
+        "contactName": { "type": "string", "maxLength": 100 },
+        "contactUsername": { "type": "string", "maxLength": 50 },
+        "contactAvatar": { "type": "string", "maxLength": 500000 },
+        "status": { "type": "string", "enum": ["active", "blocked"] },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
       },
       "required": ["id", "userId", "contactId", "status", "createdAt"]
     }
@@ -553,11 +463,15 @@
   "firestore": {
     "/users/{userId}": {
       "schema": "User",
-      "description": "Stores user profiles, online presence, and location."
+      "description": "Stores public non-PII user display profiles and presence."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": "UserPrivateInfo",
+      "description": "Owner-only PII (email, GPS coordinates, contacts, blocked list, privacy settings)."
     },
     "/usernames/{username}": {
       "schema": "Username",
-      "description": "Atomic reservation directory for unique usernames."
+      "description": "Atomic single-document reservation directory for unique usernames."
     },
     "/contacts/{contactId}": {
       "schema": "Contact",
@@ -565,7 +479,7 @@
     },
     "/rooms/{roomId}": {
       "schema": "Room",
-      "description": "Stores public channels and custom groups."
+      "description": "Stores public channels and custom private/public groups."
     },
     "/messages/{messageId}": {
       "schema": "Message",
@@ -590,6 +504,14 @@
     "/calls/{callId}": {
       "schema": "Call",
       "description": "Stores WebRTC call signaling sessions."
+    },
+    "/calls/{callId}/callerCandidates/{candId}": {
+      "schema": "CallCandidate",
+      "description": "Caller ICE signaling candidates protected by parent call ownership."
+    },
+    "/calls/{callId}/receiverCandidates/{candId}": {
+      "schema": "CallCandidate",
+      "description": "Receiver ICE signaling candidates protected by parent call ownership."
     }
   }
 }

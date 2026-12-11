@@ -1,19 +1,24 @@
-import { 
-  collection, 
-  doc, 
-  getDoc, 
-  getDocs,
-  setDoc, 
-  updateDoc, 
-  onSnapshot, 
-  query, 
-  where, 
+import {
+  collection,
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  onSnapshot,
+  query,
+  where,
   limit,
-  arrayUnion, 
-  arrayRemove, 
-  deleteDoc 
+  arrayUnion,
+  arrayRemove,
+  deleteDoc,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
+import {
+  db,
+  handleFirestoreError,
+  isFirebaseSessionAuthenticated,
+  isQuotaSaverActive,
+  OperationType,
+} from '../firebase';
 import { User, ContactRequest, PublicUserProfile, UserPrivacySettings, Contact } from '../types';
 import { normalizeUsername } from './auth';
 import { computeUserLiveStatus } from './userSync';
@@ -40,12 +45,8 @@ function persistVerifiedBackfills() {
   }
 }
 
-/**
- * Search a user strictly by their exact unique username.
- * Protects user privacy: only returns public profile fields (name, username, avatar, status).
- * Never exposes email, location coordinates, or private details.
- */
 export async function searchUserByExactUsername(rawUsername: string): Promise<PublicUserProfile | null> {
+  if (!isFirebaseSessionAuthenticated()) return null;
   const normalized = normalizeUsername(rawUsername);
   if (!normalized || normalized.length < 3) return null;
 
@@ -78,25 +79,24 @@ export async function searchUserByExactUsername(rawUsername: string): Promise<Pu
   }
 }
 
-/**
- * Send a contact / chat request to another user by exact username or target user.
- */
 export async function sendContactRequest(params: {
   sender: User;
   targetUser: PublicUserProfile;
 }): Promise<{ success: boolean; message: string }> {
   const { sender, targetUser } = params;
 
+  if (!isFirebaseSessionAuthenticated(sender.id)) {
+    return { success: false, message: 'Please sign in first to send contact requests.' };
+  }
+
   if (sender.id === targetUser.id) {
     return { success: false, message: 'You cannot add yourself as a contact.' };
   }
 
-  // Check if target is already in contacts
   if (sender.contacts && sender.contacts.includes(targetUser.id)) {
     return { success: false, message: `${targetUser.name} is already in your contacts.` };
   }
 
-  // Check if sender has blocked the user or user blocked sender
   if (sender.blockedUserIds && sender.blockedUserIds.includes(targetUser.id)) {
     return { success: false, message: 'You have blocked this user. Unblock them first to send a request.' };
   }
@@ -116,29 +116,28 @@ export async function sendContactRequest(params: {
     const contactReq: ContactRequest = {
       id: requestId,
       senderId: sender.id,
-      senderName: sender.name,
-      senderUsername: sender.username,
-      senderAvatar: sender.avatar,
+      senderName: sender.name.slice(0, 100),
+      senderUsername: (sender.username || '').slice(0, 50),
+      senderAvatar: (sender.avatar || '').slice(0, 500000),
       receiverId: targetUser.id,
-      receiverUsername: targetUser.username,
+      receiverUsername: (targetUser.username || '').slice(0, 50),
       status: 'pending',
       createdAt: Date.now(),
     };
 
     await setDoc(requestRef, contactReq);
 
-    // Also send an In-App notification to the recipient
     const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     await setDoc(doc(db, 'notifications', notifId), {
       id: notifId,
       recipientId: targetUser.id,
       type: 'contact_request',
       title: 'New Contact Request',
-      message: `@${sender.username || sender.name} wants to connect with you.`,
+      message: `@${sender.username || sender.name} wants to connect with you.`.slice(0, 300),
       targetId: sender.id,
       isGroup: false,
       senderId: sender.id,
-      senderName: sender.name,
+      senderName: sender.name.slice(0, 100),
       read: false,
       createdAt: Date.now(),
     });
@@ -150,14 +149,11 @@ export async function sendContactRequest(params: {
   }
 }
 
-/**
- * Subscribe to incoming contact requests where status is 'pending'
- */
 export function subscribeIncomingContactRequests(
   userId: string,
   onUpdate: (requests: ContactRequest[]) => void
 ): () => void {
-  if (!userId || isQuotaSaverActive()) {
+  if (!userId || !isFirebaseSessionAuthenticated(userId) || isQuotaSaverActive()) {
     onUpdate([]);
     return () => {};
   }
@@ -184,14 +180,11 @@ export function subscribeIncomingContactRequests(
   );
 }
 
-/**
- * Subscribe to outgoing sent contact requests
- */
 export function subscribeSentContactRequests(
   userId: string,
   onUpdate: (requests: ContactRequest[]) => void
 ): () => void {
-  if (!userId || isQuotaSaverActive()) {
+  if (!userId || !isFirebaseSessionAuthenticated(userId) || isQuotaSaverActive()) {
     onUpdate([]);
     return () => {};
   }
@@ -218,12 +211,8 @@ export function subscribeSentContactRequests(
   );
 }
 
-/**
- * Accept an incoming contact request.
- * Creates PERMANENT bilateral database records in Firestore /contacts collection
- * so contacts NEVER disappear after logout, refresh, or session restart.
- */
 export async function acceptContactRequest(request: ContactRequest): Promise<void> {
+  if (!isFirebaseSessionAuthenticated(request.receiverId)) return;
   const requestRef = doc(db, 'contact_requests', request.id);
   const now = Date.now();
 
@@ -233,53 +222,52 @@ export async function acceptContactRequest(request: ContactRequest): Promise<voi
       respondedAt: now,
     });
 
-    // 1. Permanent contact document for receiver (receiver owns contact sender)
+    // 1. Permanent contact document for receiver
     const receiverContactId = `${request.receiverId}_${request.senderId}`;
     await setDoc(doc(db, 'contacts', receiverContactId), {
       id: receiverContactId,
       userId: request.receiverId,
       contactId: request.senderId,
-      contactName: request.senderName,
-      contactUsername: request.senderUsername || '',
-      contactAvatar: request.senderAvatar || '',
+      contactName: (request.senderName || 'User').slice(0, 100),
+      contactUsername: (request.senderUsername || '').slice(0, 50),
+      contactAvatar: (request.senderAvatar || '').slice(0, 500000),
       status: 'active',
       createdAt: now,
       updatedAt: now,
-    }, { merge: true });
+    });
 
-    // 2. Permanent contact document for sender (sender owns contact receiver)
+    // 2. Permanent bilateral contact document for sender
     const senderContactId = `${request.senderId}_${request.receiverId}`;
     await setDoc(doc(db, 'contacts', senderContactId), {
       id: senderContactId,
       userId: request.senderId,
       contactId: request.receiverId,
-      contactName: request.receiverUsername || 'User',
-      contactUsername: request.receiverUsername || '',
+      contactName: (request.receiverUsername || 'User').slice(0, 100),
+      contactUsername: (request.receiverUsername || '').slice(0, 50),
       status: 'active',
       createdAt: now,
       updatedAt: now,
-    }, { merge: true });
+    });
 
-    // 3. Dual update in users collection for array compatibility
-    const receiverRef = doc(db, 'users', request.receiverId);
-    const senderRef = doc(db, 'users', request.senderId);
+    // 3. Update ONLY current receiver's own private info doc (never write cross-user private PII)
+    await setDoc(
+      doc(db, 'users', request.receiverId, 'private', 'info'),
+      {
+        id: 'info',
+        contacts: arrayUnion(request.senderId),
+        updatedAt: now,
+      },
+      { merge: true }
+    ).catch(() => {});
 
-    await updateDoc(receiverRef, {
-      contacts: arrayUnion(request.senderId),
-    }).catch(console.error);
-
-    await updateDoc(senderRef, {
-      contacts: arrayUnion(request.receiverId),
-    }).catch(console.error);
-
-    // 4. Notify sender that their request was accepted
+    // 4. Notify sender
     const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     await setDoc(doc(db, 'notifications', notifId), {
       id: notifId,
       recipientId: request.senderId,
       type: 'contact_accepted',
       title: 'Contact Request Accepted',
-      message: `${request.receiverUsername ? `@${request.receiverUsername}` : 'Your contact'} accepted your connection request. You can now chat!`,
+      message: `${request.receiverUsername ? `@${request.receiverUsername}` : 'Your contact'} accepted your connection request. You can now chat!`.slice(0, 300),
       targetId: request.receiverId,
       isGroup: false,
       senderId: request.receiverId,
@@ -291,10 +279,8 @@ export async function acceptContactRequest(request: ContactRequest): Promise<voi
   }
 }
 
-/**
- * Reject or dismiss a contact request.
- */
 export async function rejectContactRequest(requestId: string): Promise<void> {
+  if (!isFirebaseSessionAuthenticated()) return;
   const requestRef = doc(db, 'contact_requests', requestId);
   try {
     await updateDoc(requestRef, {
@@ -306,88 +292,86 @@ export async function rejectContactRequest(requestId: string): Promise<void> {
   }
 }
 
-/**
- * Remove an existing contact from a user's permanent contact list.
- */
 export async function removeContact(currentUserId: string, contactId: string): Promise<void> {
+  if (!isFirebaseSessionAuthenticated(currentUserId)) return;
   try {
-    // Delete permanent contact records from Firestore /contacts collection
-    await deleteDoc(doc(db, 'contacts', `${currentUserId}_${contactId}`)).catch(console.error);
-    await deleteDoc(doc(db, 'contacts', `${contactId}_${currentUserId}`)).catch(console.error);
+    await deleteDoc(doc(db, 'contacts', `${currentUserId}_${contactId}`)).catch(() => {});
+    await deleteDoc(doc(db, 'contacts', `${contactId}_${currentUserId}`)).catch(() => {});
 
-    // Update user document arrays
-    const userRef = doc(db, 'users', currentUserId);
-    await updateDoc(userRef, {
-      contacts: arrayRemove(contactId),
-    });
-
-    const otherRef = doc(db, 'users', contactId);
-    await updateDoc(otherRef, {
-      contacts: arrayRemove(currentUserId),
-    }).catch(console.error);
+    await setDoc(
+      doc(db, 'users', currentUserId, 'private', 'info'),
+      {
+        id: 'info',
+        contacts: arrayRemove(contactId),
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${currentUserId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `users/${currentUserId}/private/info`);
   }
 }
 
-/**
- * Block an unwanted user.
- * Adds target user to blockedUserIds and removes from contacts.
- */
 export async function blockUser(currentUserId: string, targetUserId: string): Promise<void> {
+  if (!isFirebaseSessionAuthenticated(currentUserId)) return;
   try {
-    await deleteDoc(doc(db, 'contacts', `${currentUserId}_${targetUserId}`)).catch(console.error);
-    await deleteDoc(doc(db, 'contacts', `${targetUserId}_${currentUserId}`)).catch(console.error);
+    await deleteDoc(doc(db, 'contacts', `${currentUserId}_${targetUserId}`)).catch(() => {});
+    await deleteDoc(doc(db, 'contacts', `${targetUserId}_${currentUserId}`)).catch(() => {});
 
-    const userRef = doc(db, 'users', currentUserId);
-    await updateDoc(userRef, {
-      blockedUserIds: arrayUnion(targetUserId),
-      contacts: arrayRemove(targetUserId),
-    });
+    await setDoc(
+      doc(db, 'users', currentUserId, 'private', 'info'),
+      {
+        id: 'info',
+        blockedUserIds: arrayUnion(targetUserId),
+        contacts: arrayRemove(targetUserId),
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${currentUserId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `users/${currentUserId}/private/info`);
   }
 }
 
-/**
- * Unblock a previously blocked user.
- */
 export async function unblockUser(currentUserId: string, targetUserId: string): Promise<void> {
+  if (!isFirebaseSessionAuthenticated(currentUserId)) return;
   try {
-    const userRef = doc(db, 'users', currentUserId);
-    await updateDoc(userRef, {
-      blockedUserIds: arrayRemove(targetUserId),
-    });
+    await setDoc(
+      doc(db, 'users', currentUserId, 'private', 'info'),
+      {
+        id: 'info',
+        blockedUserIds: arrayRemove(targetUserId),
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${currentUserId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `users/${currentUserId}/private/info`);
   }
 }
 
-/**
- * Update user privacy settings.
- */
 export async function updatePrivacySettings(
   userId: string,
   settings: UserPrivacySettings
 ): Promise<void> {
+  if (!isFirebaseSessionAuthenticated(userId)) return;
   try {
-    const userRef = doc(db, 'users', userId);
-    await updateDoc(userRef, {
-      privacySettings: settings,
-    });
+    await setDoc(
+      doc(db, 'users', userId, 'private', 'info'),
+      {
+        id: 'info',
+        privacySettings: settings,
+        updatedAt: Date.now(),
+      },
+      { merge: true }
+    );
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${userId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `users/${userId}/private/info`);
   }
 }
 
-/**
- * Subscribe permanently to a user's approved contacts.
- * Listens directly to Firestore permanent /contacts collection for the given userId.
- * Automatically backfills and synchronizes contacts from user.contacts legacy array.
- * Subscribes to each contact user's real-time presence, photo, and profile updates.
- */
 const CACHED_CONTACTS_PREFIX = 'elie_cached_contacts_v1_';
-const CONTACT_REFRESH_TTL_MS = 5 * 60 * 1000; // Refresh batch profiles at most once every 5 minutes
+const CONTACT_REFRESH_TTL_MS = 10 * 60 * 1000; // Refresh approved contact profiles at most every 10 minutes
 
 function getCachedContacts(userId: string): { users: User[]; fetchedAt: number } {
   try {
@@ -454,7 +438,7 @@ export function subscribeUserContactsRealtime(
     onUpdate(Array.from(contactsMap.values()));
   }
 
-  if (isQuotaSaverActive()) {
+  if (!isFirebaseSessionAuthenticated(currentUserId) || isQuotaSaverActive()) {
     return () => {
       cancelled = true;
     };
@@ -470,7 +454,7 @@ export function subscribeUserContactsRealtime(
   };
 
   let lastBatchFetchAt = cached.fetchedAt;
-  const batchFetchMissingOrStaleUsers = async (ids: string[], forceIds: string[] = []) => {
+  const fetchApprovedContactProfiles = async (ids: string[], forceIds: string[] = []) => {
     if (cancelled || ids.length === 0 || isQuotaSaverActive()) return;
     const now = Date.now();
     const isFresh = now - lastBatchFetchAt < CONTACT_REFRESH_TTL_MS;
@@ -479,20 +463,16 @@ export function subscribeUserContactsRealtime(
 
     lastBatchFetchAt = now;
     try {
-      for (let i = 0; i < targetIds.length; i += 30) {
-        if (cancelled || isQuotaSaverActive()) break;
-        const chunk = targetIds.slice(i, i + 30);
-        const snap = await getDocs(
-          query(collection(db, 'users'), where('id', 'in', chunk), limit(30))
-        );
-        snap.forEach((docSnap) => {
+      // Fetch individual approved user docs by ID (strictly obeys allow list: if false on /users)
+      await Promise.all(
+        targetIds.slice(0, 40).map(async (uid) => {
+          if (cancelled || !uid || uid === currentUserId) return;
+          const docSnap = await getDoc(doc(db, 'users', uid));
+          if (!docSnap.exists()) return;
           const d = docSnap.data() as User;
-          if (!d?.id || d.id === currentUserId) return;
+          if (!d?.id) return;
           const lastActiveTime = typeof d.lastActive === 'number' ? d.lastActive : 0;
-          let lastSeenTime = typeof d.lastSeen === 'number' ? d.lastSeen : lastActiveTime;
-          if (d.privacySettings?.showLastSeen === 'nobody') {
-            lastSeenTime = 0;
-          }
+          const lastSeenTime = typeof d.lastSeen === 'number' ? d.lastSeen : lastActiveTime;
           const rawUser: User = {
             ...d,
             lastActive: lastActiveTime,
@@ -503,15 +483,14 @@ export function subscribeUserContactsRealtime(
             ...rawUser,
             status: live.status,
           });
-        });
-      }
+        })
+      );
       emitContacts(now);
     } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'users');
+      handleFirestoreError(err, OperationType.GET, 'users');
     }
   };
 
-  // Single Firestore /contacts collection subscription (zero per-contact onSnapshot listeners)
   const contactsQuery = query(
     collection(db, 'contacts'),
     where('userId', '==', currentUserId),
@@ -534,7 +513,6 @@ export function subscribeUserContactsRealtime(
           verifiedBackfillIds.add(`${currentUserId}_${c.contactId}`);
           if (!contactsMap.has(c.contactId)) {
             missingProfiles.push(c.contactId);
-            // Immediate placeholder from contact doc so UI renders instantly even before batch getDocs
             contactsMap.set(c.contactId, {
               id: c.contactId,
               name: c.contactName || c.contactUsername || 'Contact',
@@ -547,7 +525,6 @@ export function subscribeUserContactsRealtime(
         }
       });
 
-      // Include legacy IDs for display
       for (const legacyId of legacyContactIds) {
         if (legacyId && legacyId !== currentUserId) {
           currentIds.add(legacyId);
@@ -557,14 +534,12 @@ export function subscribeUserContactsRealtime(
         }
       }
 
-      // Prune removed contacts
       for (const existingId of Array.from(contactsMap.keys())) {
         if (!currentIds.has(existingId)) {
           contactsMap.delete(existingId);
         }
       }
 
-      // One-time legacy backfill for IDs not yet in /contacts
       if (!backfillExecuted && legacyContactIds.length > 0 && !isQuotaSaverActive()) {
         backfillExecuted = true;
         legacyContactIds.forEach((contactId) => {
@@ -576,18 +551,14 @@ export function subscribeUserContactsRealtime(
             getDoc(doc(db, 'contacts', permanentId))
               .then((permSnap) => {
                 if (!permSnap.exists()) {
-                  setDoc(
-                    doc(db, 'contacts', permanentId),
-                    {
-                      id: permanentId,
-                      userId: currentUserId,
-                      contactId,
-                      status: 'active',
-                      createdAt: Date.now(),
-                      updatedAt: Date.now(),
-                    },
-                    { merge: true }
-                  ).catch(() => {});
+                  setDoc(doc(db, 'contacts', permanentId), {
+                    id: permanentId,
+                    userId: currentUserId,
+                    contactId,
+                    status: 'active',
+                    createdAt: Date.now(),
+                    updatedAt: Date.now(),
+                  }).catch(() => {});
                 }
               })
               .catch(() => {});
@@ -596,7 +567,7 @@ export function subscribeUserContactsRealtime(
       }
 
       emitContacts();
-      batchFetchMissingOrStaleUsers(Array.from(currentIds), missingProfiles).catch(() => {});
+      fetchApprovedContactProfiles(Array.from(currentIds), missingProfiles).catch(() => {});
     },
     (err) => {
       handleFirestoreError(err, OperationType.LIST, 'contacts');

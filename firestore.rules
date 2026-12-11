@@ -1,9 +1,26 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global Safety Net: Default-deny
+    // 1. Global Safety Net: Default-deny all unmatched paths
     match /{document=**} {
       allow read, write: if false;
+    }
+
+    // 2. Reusable Zero-Trust Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
     }
 
     function isValidId(id) {
@@ -14,55 +31,88 @@ service cloud.firestore {
       return id is string && id.size() >= 3 && id.size() <= 50 && id.matches('^[a-z0-9_\\-]+$');
     }
 
-    function isValidUser(data) {
+    function isValidTimestampNum(val) {
+      return val is number && val > 0 && val <= request.time.toMillis() + 300000;
+    }
+
+    function isStringListBounded(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isUidInList(docData, field, uid) {
+      return (field in docData) && docData[field] is list && (uid in docData[field]);
+    }
+
+    // 3. Entity Validation Blueprints (Strict Keys + Types + Sizes + No Ghost Fields)
+    function isValidPublicUser(data) {
       return data.keys().hasAll(['id', 'name', 'status'])
-        && data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.keys().hasOnly(['id', 'name', 'username', 'avatar', 'status', 'customStatus', 'peerId', 'lastActive', 'lastSeen', 'createdAt'])
+        && isValidId(data.id)
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
         && data.status in ['online', 'away', 'busy', 'in-call', 'offline']
         && (!('username' in data) || (data.username is string && data.username.size() <= 50))
-        && (!('email' in data) || (data.email is string && data.email.size() <= 150))
-        && (!('customStatus' in data) || (data.customStatus is string && data.customStatus.size() <= 150))
         && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 500000))
+        && (!('customStatus' in data) || (data.customStatus is string && data.customStatus.size() <= 150))
         && (!('peerId' in data) || (data.peerId is string && data.peerId.size() <= 150))
+        && (!('lastActive' in data) || isValidTimestampNum(data.lastActive))
+        && (!('lastSeen' in data) || isValidTimestampNum(data.lastSeen))
+        && (!('createdAt' in data) || isValidTimestampNum(data.createdAt));
+    }
+
+    function isValidPrivateUserInfo(data) {
+      return data.keys().hasAll(['id'])
+        && data.keys().hasOnly(['id', 'email', 'readReceiptsEnabled', 'contacts', 'blockedUserIds', 'privacySettings', 'location', 'updatedAt'])
+        && isValidId(data.id)
+        && (!('email' in data) || (data.email is string && data.email.size() <= 150))
         && (!('readReceiptsEnabled' in data) || data.readReceiptsEnabled is bool)
-        && (!('contacts' in data) || data.contacts is list)
-        && (!('blockedUserIds' in data) || data.blockedUserIds is list)
+        && (!('contacts' in data) || isStringListBounded(data.contacts, 200))
+        && (!('blockedUserIds' in data) || isStringListBounded(data.blockedUserIds, 200))
         && (!('privacySettings' in data) || data.privacySettings is map)
         && (!('location' in data) || data.location is map)
-        && (!('lastActive' in data) || data.lastActive is number)
-        && (!('lastSeen' in data) || data.lastSeen is number)
-        && (!('createdAt' in data) || data.createdAt is number);
+        && (!('updatedAt' in data) || isValidTimestampNum(data.updatedAt));
+    }
+
+    function isValidUsernameReservation(data, username) {
+      return data.keys().hasAll(['username', 'uid'])
+        && data.keys().hasOnly(['username', 'uid', 'createdAt'])
+        && data.username == username
+        && isValidId(data.uid)
+        && (!('createdAt' in data) || isValidTimestampNum(data.createdAt));
     }
 
     function isValidRoom(data) {
       return data.keys().hasAll(['id', 'name', 'type', 'createdById', 'createdAt'])
-        && data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.keys().hasOnly(['id', 'name', 'description', 'type', 'createdById', 'createdByName', 'createdAt', 'isCustomGroup', 'isPrivate', 'requiresApproval', 'icon', 'category', 'memberIds', 'adminIds', 'activeCall'])
+        && isValidId(data.id)
         && data.name is string && data.name.size() > 0 && data.name.size() <= 100
         && data.type in ['text', 'voice-video']
-        && data.createdById is string && data.createdById.size() <= 128
-        && data.createdAt is number
+        && isValidId(data.createdById)
+        && isValidTimestampNum(data.createdAt)
         && (!('description' in data) || (data.description is string && data.description.size() <= 500))
         && (!('createdByName' in data) || (data.createdByName is string && data.createdByName.size() <= 100))
         && (!('category' in data) || (data.category is string && data.category.size() <= 50))
-        && (!('icon' in data) || (data.icon is string && data.icon.size() <= 10))
+        && (!('icon' in data) || (data.icon is string && data.icon.size() <= 16))
         && (!('isCustomGroup' in data) || data.isCustomGroup is bool)
         && (!('isPrivate' in data) || data.isPrivate is bool)
         && (!('requiresApproval' in data) || data.requiresApproval is bool)
-        && (!('memberIds' in data) || data.memberIds is list)
-        && (!('adminIds' in data) || data.adminIds is list)
+        && (!('memberIds' in data) || isStringListBounded(data.memberIds, 100))
+        && (!('adminIds' in data) || isStringListBounded(data.adminIds, 20))
         && (!('activeCall' in data) || data.activeCall == null || data.activeCall is map);
     }
 
     function isValidMessage(data) {
       return data.keys().hasAll(['id', 'conversationId', 'targetId', 'senderId', 'senderName', 'timestamp'])
-        && data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.conversationId is string && data.conversationId.size() <= 150
-        && data.targetId is string && data.targetId.size() <= 128
-        && data.senderId is string && data.senderId.size() <= 128
+        && data.keys().hasOnly(['id', 'conversationId', 'targetId', 'isGroup', 'isPrivateRoom', 'participantIds', 'senderId', 'senderName', 'senderAvatar', 'text', 'mediaUrl', 'mediaType', 'fileName', 'fileSize', 'storagePath', 'mimeType', 'voiceAudio', 'voiceDuration', 'status', 'reactions', 'replyTo', 'readBy', 'readAt', 'timestamp'])
+        && isValidId(data.id)
+        && data.conversationId is string && data.conversationId.size() > 0 && data.conversationId.size() <= 150
+        && isValidId(data.targetId)
+        && isValidId(data.senderId)
         && data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 100
-        && data.timestamp is number
+        && isValidTimestampNum(data.timestamp)
         && (!('isGroup' in data) || data.isGroup is bool)
-        && (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() <= 500000))
+        && (!('isPrivateRoom' in data) || data.isPrivateRoom is bool)
+        && (!('participantIds' in data) || isStringListBounded(data.participantIds, 100))
+        && (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() <= 1000))
         && (!('text' in data) || (data.text is string && data.text.size() <= 5000))
         && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 1000000))
         && (!('mediaType' in data) || data.mediaType in ['image', 'video', 'file', 'audio'])
@@ -71,23 +121,24 @@ service cloud.firestore {
         && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500))
         && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 150))
         && (!('voiceAudio' in data) || (data.voiceAudio is string && data.voiceAudio.size() <= 1000000))
-        && (!('voiceDuration' in data) || data.voiceDuration is number)
+        && (!('voiceDuration' in data) || (data.voiceDuration is number && data.voiceDuration >= 0))
         && (!('status' in data) || data.status in ['sent', 'delivered', 'read'])
         && (!('reactions' in data) || data.reactions is map)
         && (!('replyTo' in data) || data.replyTo is map)
-        && (!('readBy' in data) || data.readBy is list)
-        && (!('readAt' in data) || data.readAt is number);
+        && (!('readBy' in data) || isStringListBounded(data.readBy, 100))
+        && (!('readAt' in data) || isValidTimestampNum(data.readAt));
     }
 
     function isValidCall(data) {
       return data.keys().hasAll(['id', 'callerId', 'callerName', 'receiverId', 'type', 'status', 'createdAt'])
-        && data.id is string && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
-        && data.callerId is string && data.callerId.size() <= 128
-        && data.callerName is string && data.callerName.size() <= 100
-        && data.receiverId is string && data.receiverId.size() <= 128
+        && data.keys().hasOnly(['id', 'callerId', 'callerName', 'callerAvatar', 'receiverId', 'isGroup', 'type', 'status', 'offer', 'answer', 'renegotiateBy', 'callerMuted', 'callerCameraOff', 'receiverMuted', 'receiverCameraOff', 'createdAt', 'endedAt'])
+        && isValidId(data.id)
+        && isValidId(data.callerId)
+        && data.callerName is string && data.callerName.size() > 0 && data.callerName.size() <= 100
+        && isValidId(data.receiverId)
         && data.type in ['audio', 'video']
         && data.status in ['calling', 'ringing', 'accepted', 'rejected', 'busy', 'ended']
-        && data.createdAt is number
+        && isValidTimestampNum(data.createdAt)
         && (!('callerAvatar' in data) || (data.callerAvatar is string && data.callerAvatar.size() <= 500000))
         && (!('isGroup' in data) || data.isGroup is bool)
         && (!('offer' in data) || data.offer is map)
@@ -97,210 +148,427 @@ service cloud.firestore {
         && (!('callerCameraOff' in data) || data.callerCameraOff is bool)
         && (!('receiverMuted' in data) || data.receiverMuted is bool)
         && (!('receiverCameraOff' in data) || data.receiverCameraOff is bool)
-        && (!('endedAt' in data) || data.endedAt is number);
+        && (!('endedAt' in data) || isValidTimestampNum(data.endedAt));
+    }
+
+    function isValidCallCandidate(data) {
+      return data.keys().hasAll(['candidate', 'createdAt'])
+        && data.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'createdAt'])
+        && data.candidate is string && data.candidate.size() > 0 && data.candidate.size() <= 2000
+        && (!('sdpMid' in data) || data.sdpMid == null || (data.sdpMid is string && data.sdpMid.size() <= 128))
+        && (!('sdpMLineIndex' in data) || data.sdpMLineIndex == null || data.sdpMLineIndex is number)
+        && isValidTimestampNum(data.createdAt);
     }
 
     function isValidInvitation(data) {
       return data.keys().hasAll(['id', 'groupId', 'groupName', 'inviterId', 'inviteeId', 'status', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.groupId is string && data.groupId.size() <= 128
-        && data.groupName is string && data.groupName.size() <= 100
-        && data.inviterId is string && data.inviterId.size() <= 128
-        && data.inviteeId is string && data.inviteeId.size() <= 128
+        && data.keys().hasOnly(['id', 'groupId', 'groupName', 'groupIcon', 'groupOwnerId', 'groupAdminIds', 'inviterId', 'inviterName', 'inviteeId', 'inviteeName', 'status', 'createdAt', 'respondedAt', 'revokedBy', 'revokedAt'])
+        && isValidId(data.id)
+        && isValidId(data.groupId)
+        && data.groupName is string && data.groupName.size() > 0 && data.groupName.size() <= 100
+        && isValidId(data.inviterId)
+        && isValidId(data.inviteeId)
         && data.status in ['pending', 'accepted', 'declined', 'revoked']
-        && data.createdAt is number
-        && (!('groupIcon' in data) || (data.groupIcon is string && data.groupIcon.size() <= 10))
+        && isValidTimestampNum(data.createdAt)
+        && (!('groupIcon' in data) || (data.groupIcon is string && data.groupIcon.size() <= 16))
+        && (!('groupOwnerId' in data) || isValidId(data.groupOwnerId))
+        && (!('groupAdminIds' in data) || isStringListBounded(data.groupAdminIds, 20))
         && (!('inviterName' in data) || (data.inviterName is string && data.inviterName.size() <= 100))
         && (!('inviteeName' in data) || (data.inviteeName is string && data.inviteeName.size() <= 100))
-        && (!('respondedAt' in data) || data.respondedAt is number)
-        && (!('revokedBy' in data) || (data.revokedBy is string && data.revokedBy.size() <= 128))
-        && (!('revokedAt' in data) || data.revokedAt is number);
+        && (!('respondedAt' in data) || isValidTimestampNum(data.respondedAt))
+        && (!('revokedBy' in data) || isValidId(data.revokedBy))
+        && (!('revokedAt' in data) || isValidTimestampNum(data.revokedAt));
     }
 
     function isValidJoinRequest(data) {
       return data.keys().hasAll(['id', 'groupId', 'groupName', 'requesterId', 'status', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.groupId is string && data.groupId.size() <= 128
-        && data.groupName is string && data.groupName.size() <= 100
-        && data.requesterId is string && data.requesterId.size() <= 128
+        && data.keys().hasOnly(['id', 'groupId', 'groupName', 'groupOwnerId', 'groupAdminIds', 'requesterId', 'requesterName', 'requesterAvatar', 'status', 'createdAt', 'reviewedBy', 'reviewedAt'])
+        && isValidId(data.id)
+        && isValidId(data.groupId)
+        && data.groupName is string && data.groupName.size() > 0 && data.groupName.size() <= 100
+        && isValidId(data.requesterId)
         && data.status in ['pending', 'approved', 'rejected']
-        && data.createdAt is number
+        && isValidTimestampNum(data.createdAt)
+        && (!('groupOwnerId' in data) || isValidId(data.groupOwnerId))
+        && (!('groupAdminIds' in data) || isStringListBounded(data.groupAdminIds, 20))
         && (!('requesterName' in data) || (data.requesterName is string && data.requesterName.size() <= 100))
-        && (!('requesterAvatar' in data) || (data.requesterAvatar is string && data.requesterAvatar.size() <= 1000))
-        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128))
-        && (!('reviewedAt' in data) || data.reviewedAt is number);
+        && (!('requesterAvatar' in data) || (data.requesterAvatar is string && data.requesterAvatar.size() <= 500000))
+        && (!('reviewedBy' in data) || isValidId(data.reviewedBy))
+        && (!('reviewedAt' in data) || isValidTimestampNum(data.reviewedAt));
     }
 
     function isValidContactRequest(data) {
-      return data.keys().hasAll(['id', 'senderId', 'senderName', 'senderUsername', 'receiverId', 'receiverUsername', 'status', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.senderId is string && data.senderId.size() <= 128
-        && data.senderName is string && data.senderName.size() <= 100
-        && data.senderUsername is string && data.senderUsername.size() <= 50
-        && data.receiverId is string && data.receiverId.size() <= 128
-        && data.receiverUsername is string && data.receiverUsername.size() <= 50
+      return data.keys().hasAll(['id', 'senderId', 'senderName', 'receiverId', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'senderId', 'senderName', 'senderUsername', 'senderAvatar', 'receiverId', 'receiverUsername', 'status', 'createdAt', 'respondedAt'])
+        && isValidId(data.id)
+        && isValidId(data.senderId)
+        && data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 100
+        && (!('senderUsername' in data) || (data.senderUsername is string && data.senderUsername.size() <= 50))
+        && isValidId(data.receiverId)
+        && (!('receiverUsername' in data) || (data.receiverUsername is string && data.receiverUsername.size() <= 50))
         && data.status in ['pending', 'accepted', 'rejected']
-        && data.createdAt is number
+        && isValidTimestampNum(data.createdAt)
         && (!('senderAvatar' in data) || (data.senderAvatar is string && data.senderAvatar.size() <= 500000))
-        && (!('respondedAt' in data) || data.respondedAt is number);
+        && (!('respondedAt' in data) || isValidTimestampNum(data.respondedAt));
     }
 
     function isValidContact(data) {
       return data.keys().hasAll(['id', 'userId', 'contactId', 'status', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.userId is string && data.userId.size() <= 128
-        && data.contactId is string && data.contactId.size() <= 128
+        && data.keys().hasOnly(['id', 'userId', 'contactId', 'contactName', 'contactUsername', 'contactAvatar', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && isValidId(data.contactId)
         && data.status in ['active', 'blocked']
-        && data.createdAt is number
+        && isValidTimestampNum(data.createdAt)
         && (!('contactName' in data) || (data.contactName is string && data.contactName.size() <= 100))
         && (!('contactUsername' in data) || (data.contactUsername is string && data.contactUsername.size() <= 50))
         && (!('contactAvatar' in data) || (data.contactAvatar is string && data.contactAvatar.size() <= 500000))
-        && (!('updatedAt' in data) || data.updatedAt is number);
+        && (!('updatedAt' in data) || isValidTimestampNum(data.updatedAt));
     }
 
     function isValidNotification(data) {
       return data.keys().hasAll(['id', 'recipientId', 'type', 'title', 'message', 'read', 'createdAt'])
-        && data.id is string && data.id.size() <= 128
-        && data.recipientId is string && data.recipientId.size() <= 128
+        && data.keys().hasOnly(['id', 'recipientId', 'type', 'title', 'message', 'targetId', 'isGroup', 'senderId', 'senderName', 'read', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.recipientId)
         && data.type in ['message', 'invitation', 'join_request', 'request_approved', 'request_rejected', 'contact_request', 'contact_accepted']
-        && data.title is string && data.title.size() <= 100
-        && data.message is string && data.message.size() <= 300
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 100
+        && data.message is string && data.message.size() > 0 && data.message.size() <= 300
         && data.read is bool
-        && data.createdAt is number
+        && isValidTimestampNum(data.createdAt)
         && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
         && (!('isGroup' in data) || data.isGroup is bool)
         && (!('senderId' in data) || (data.senderId is string && data.senderId.size() <= 128))
         && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 100));
     }
 
+    // 4. Relational Lookup Helpers
     function getRoom(roomId) {
       return get(/databases/$(database)/documents/rooms/$(roomId)).data;
     }
 
+    function getCall(callId) {
+      return get(/databases/$(database)/documents/calls/$(callId)).data;
+    }
+
     function isRoomAdmin(room, userId) {
-      return room.createdById == userId || (('adminIds' in room) && room.adminIds is list && (userId in room.adminIds));
+      return room.createdById == userId || isUidInList(room, 'adminIds', userId);
     }
 
     function isRoomMember(room, userId) {
-      return room.isPrivate != true 
-        || room.createdById == userId 
-        || (('memberIds' in room) && room.memberIds is list && (userId in room.memberIds))
-        || (('adminIds' in room) && room.adminIds is list && (userId in room.adminIds));
+      return room.isPrivate != true
+        || room.createdById == userId
+        || isUidInList(room, 'memberIds', userId)
+        || isUidInList(room, 'adminIds', userId);
     }
 
-    // Public user directory for Elie Chat global presence & discovery
+    // Health connection probe for authenticated clients
+    match /test/{docId} {
+      allow get: if isSignedIn() && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Public non-PII user presence/discovery (single-doc get only, zero list scraping)
     match /users/{userId} {
-      allow read: if true;
-      allow create, update: if isValidId(userId) && isValidUser(request.resource.data) && request.resource.data.id == userId;
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidId(userId) && isValidPublicUser(incoming()) && incoming().id == userId;
+      allow update: if isOwner(userId) && isValidId(userId) && isValidPublicUser(incoming())
+        && incoming().id == existing().id
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'username', 'avatar', 'status', 'customStatus', 'peerId', 'lastActive', 'lastSeen']);
       allow delete: if false;
+
+      // Owner-only PII subcollection (email, GPS location, contacts, blockedUserIds, privacySettings)
+      match /private/{docId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(docId) && isValidPrivateUserInfo(incoming()) && incoming().id == docId;
+        allow update: if isOwner(userId) && isValidId(docId) && isValidPrivateUserInfo(incoming())
+          && incoming().id == existing().id
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'readReceiptsEnabled', 'contacts', 'blockedUserIds', 'privacySettings', 'location', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(docId);
+      }
     }
 
-    // Unique username registry
+    // Unique username reservation (single-doc lookup, zero list enumeration)
     match /usernames/{username} {
-      allow read: if true;
-      allow create: if isValidUsernameId(username)
-        && request.resource.data.keys().hasAll(['username', 'uid'])
-        && request.resource.data.username == username
-        && request.resource.data.uid is string;
-      allow update: if false;
-      allow delete: if false;
+      allow get: if isValidUsernameId(username);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidUsernameId(username)
+        && isValidUsernameReservation(incoming(), username)
+        && incoming().uid == request.auth.uid;
+      allow update, delete: if false;
     }
 
-    // Permanent bilateral contact connections
+    // Scoped bilateral contact connections
     match /contacts/{contactId} {
-      allow read: if true;
-      allow create: if isValidId(contactId) && isValidContact(request.resource.data) && request.resource.data.id == contactId;
-      allow update: if isValidId(contactId) && isValidContact(request.resource.data) && request.resource.data.id == contactId
-        && request.resource.data.userId == resource.data.userId
-        && request.resource.data.contactId == resource.data.contactId;
-      allow delete: if isValidId(contactId);
-    }
-
-    // Channels and groups
-    match /rooms/{roomId} {
-      allow read: if true;
-      allow create: if isValidId(roomId) && isValidRoom(request.resource.data) && request.resource.data.id == roomId;
-      allow update: if isValidId(roomId) && isValidRoom(request.resource.data) && request.resource.data.id == roomId
-        && request.resource.data.createdById == resource.data.createdById;
-      allow delete: if isValidId(roomId);
-    }
-
-    // Real-time persistent messages (permanent visibility for sender & receiver)
-    match /messages/{messageId} {
-      allow read: if true;
-      allow create: if isValidId(messageId) && isValidMessage(request.resource.data) && request.resource.data.id == messageId;
-      allow update: if isValidId(messageId) && isValidMessage(request.resource.data) && request.resource.data.id == messageId;
-      allow delete: if isValidId(messageId);
-    }
-
-    // Group invitations: any active member can invite; admins or inviter can revoke
-    match /group_invitations/{invitationId} {
-      allow read: if true;
-      allow create: if isValidId(invitationId) && isValidInvitation(request.resource.data) && request.resource.data.id == invitationId
-        && request.resource.data.status == 'pending'
-        && isRoomMember(getRoom(request.resource.data.groupId), request.resource.data.inviterId)
-        && !isRoomMember(getRoom(request.resource.data.groupId), request.resource.data.inviteeId)
-        && request.resource.data.inviterId != request.resource.data.inviteeId;
-      allow update: if isValidId(invitationId) && isValidInvitation(request.resource.data) && request.resource.data.id == invitationId
-        && resource.data.status == 'pending'
-        && request.resource.data.groupId == resource.data.groupId
-        && request.resource.data.inviteeId == resource.data.inviteeId
-        && request.resource.data.inviterId == resource.data.inviterId
+      allow get: if isSignedIn() && isValidId(contactId)
+        && (existing().userId == request.auth.uid || existing().contactId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || resource.data.contactId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(contactId) && isValidContact(incoming())
+        && incoming().id == contactId
         && (
-          (request.resource.data.status in ['accepted', 'declined']) ||
-          (request.resource.data.status == 'revoked' && (isRoomAdmin(getRoom(resource.data.groupId), request.resource.data.revokedBy) || request.resource.data.revokedBy == resource.data.inviterId))
+          incoming().userId == request.auth.uid ||
+          (
+            incoming().contactId == request.auth.uid
+            && exists(/databases/$(database)/documents/contact_requests/$('req_' + incoming().userId + '_' + request.auth.uid))
+            && get(/databases/$(database)/documents/contact_requests/$('req_' + incoming().userId + '_' + request.auth.uid)).data.status in ['pending', 'accepted']
+          )
         );
-      allow delete: if isValidId(invitationId);
+      allow update: if isSignedIn() && isValidId(contactId) && isValidContact(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().contactId == existing().contactId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['contactName', 'contactUsername', 'contactAvatar', 'status', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(contactId)
+        && (existing().userId == request.auth.uid || existing().contactId == request.auth.uid);
     }
 
-    // Join requests: created in pending; ONLY authorized group administrators can approve or reject
+    // Channels and groups with private-room ABAC enforcement
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId)
+        && (
+          existing().isPrivate != true ||
+          existing().createdById == request.auth.uid ||
+          isUidInList(existing(), 'memberIds', request.auth.uid) ||
+          isUidInList(existing(), 'adminIds', request.auth.uid)
+        );
+      allow list: if isSignedIn()
+        && (
+          resource.data.isPrivate != true ||
+          resource.data.createdById == request.auth.uid ||
+          (resource.data.memberIds is list && request.auth.uid in resource.data.memberIds) ||
+          (resource.data.adminIds is list && request.auth.uid in resource.data.adminIds)
+        );
+      allow create: if isSignedIn() && isValidId(roomId) && isValidRoom(incoming())
+        && incoming().id == roomId
+        && incoming().createdById == request.auth.uid;
+      allow update: if isSignedIn() && isValidId(roomId) && isValidRoom(incoming())
+        && incoming().id == existing().id
+        && incoming().createdById == existing().createdById
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isRoomAdmin(existing(), request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'icon', 'category', 'isPrivate', 'requiresApproval', 'memberIds', 'adminIds', 'activeCall'])) ||
+          (existing().isPrivate != true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'activeCall'])) ||
+          (isUidInList(existing(), 'memberIds', request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'adminIds', 'activeCall'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['memberIds'])
+            && isUidInList(incoming(), 'memberIds', request.auth.uid)
+            && exists(/databases/$(database)/documents/group_invitations/$('inv_' + roomId + '_' + request.auth.uid))
+            && get(/databases/$(database)/documents/group_invitations/$('inv_' + roomId + '_' + request.auth.uid)).data.status == 'accepted')
+        );
+      allow delete: if isSignedIn() && isValidId(roomId) && existing().createdById == request.auth.uid;
+    }
+
+    // Scoped persistent messages (participants for DMs/private rooms; public rooms only when isPrivateRoom == false)
+    match /messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId)
+        && (
+          isUidInList(existing(), 'participantIds', request.auth.uid) ||
+          (existing().isGroup != true && (existing().senderId == request.auth.uid || existing().targetId == request.auth.uid)) ||
+          (existing().isGroup == true && existing().isPrivateRoom == false)
+        );
+      allow list: if isSignedIn()
+        && (
+          (resource.data.participantIds is list && request.auth.uid in resource.data.participantIds) ||
+          (resource.data.isGroup == true && resource.data.isPrivateRoom == false)
+        );
+      allow create: if isSignedIn() && isValidId(messageId) && isValidMessage(incoming())
+        && incoming().id == messageId
+        && incoming().senderId == request.auth.uid
+        && (
+          (incoming().isGroup != true
+            && incoming().participantIds is list
+            && incoming().participantIds.size() == 2
+            && request.auth.uid in incoming().participantIds
+            && incoming().targetId in incoming().participantIds) ||
+          (incoming().isGroup == true
+            && exists(/databases/$(database)/documents/rooms/$(incoming().targetId))
+            && isRoomMember(getRoom(incoming().targetId), request.auth.uid)
+            && incoming().isPrivateRoom == (getRoom(incoming().targetId).isPrivate == true))
+        );
+      allow update: if isSignedIn() && isValidId(messageId) && isValidMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().conversationId == existing().conversationId
+        && incoming().targetId == existing().targetId
+        && incoming().senderId == existing().senderId
+        && incoming().timestamp == existing().timestamp
+        && (
+          (existing().senderId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['mediaUrl', 'mediaType', 'fileName', 'fileSize', 'storagePath', 'mimeType', 'voiceAudio', 'voiceDuration', 'status', 'reactions'])) ||
+          ((isUidInList(existing(), 'participantIds', request.auth.uid) || (existing().isGroup == true && existing().isPrivateRoom == false))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'readBy', 'readAt', 'reactions']))
+        );
+      allow delete: if isSignedIn() && isValidId(messageId) && existing().senderId == request.auth.uid;
+    }
+
+    // Group invitations with terminal status lock
+    match /group_invitations/{invitationId} {
+      allow get: if isSignedIn() && isValidId(invitationId)
+        && (
+          existing().inviteeId == request.auth.uid ||
+          existing().inviterId == request.auth.uid ||
+          existing().groupOwnerId == request.auth.uid ||
+          isUidInList(existing(), 'groupAdminIds', request.auth.uid)
+        );
+      allow list: if isSignedIn()
+        && (
+          resource.data.inviteeId == request.auth.uid ||
+          resource.data.inviterId == request.auth.uid ||
+          resource.data.groupOwnerId == request.auth.uid ||
+          (resource.data.groupAdminIds is list && request.auth.uid in resource.data.groupAdminIds)
+        );
+      allow create: if isSignedIn() && isValidId(invitationId) && isValidInvitation(incoming())
+        && incoming().id == invitationId
+        && incoming().inviterId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().inviterId != incoming().inviteeId
+        && exists(/databases/$(database)/documents/rooms/$(incoming().groupId))
+        && isRoomMember(getRoom(incoming().groupId), request.auth.uid)
+        && !isRoomMember(getRoom(incoming().groupId), incoming().inviteeId);
+      allow update: if isSignedIn() && isValidId(invitationId) && isValidInvitation(incoming())
+        && existing().status == 'pending'
+        && incoming().id == existing().id
+        && incoming().groupId == existing().groupId
+        && incoming().inviteeId == existing().inviteeId
+        && incoming().inviterId == existing().inviterId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (existing().inviteeId == request.auth.uid
+            && incoming().status in ['accepted', 'declined']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'respondedAt'])) ||
+          (incoming().status == 'revoked'
+            && incoming().revokedBy == request.auth.uid
+            && (existing().inviterId == request.auth.uid || isRoomAdmin(getRoom(existing().groupId), request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedBy', 'revokedAt']))
+        );
+      allow delete: if isSignedIn() && isValidId(invitationId)
+        && (existing().inviterId == request.auth.uid || isRoomAdmin(getRoom(existing().groupId), request.auth.uid));
+    }
+
+    // Join requests: created pending; ONLY group owner/admins can approve or reject
     match /join_requests/{requestId} {
-      allow read: if true;
-      allow create: if isValidId(requestId) && isValidJoinRequest(request.resource.data) && request.resource.data.id == requestId
-        && request.resource.data.status == 'pending'
-        && !isRoomMember(getRoom(request.resource.data.groupId), request.resource.data.requesterId);
-      allow update: if isValidId(requestId) && isValidJoinRequest(request.resource.data) && request.resource.data.id == requestId
-        && resource.data.status == 'pending'
-        && request.resource.data.groupId == resource.data.groupId
-        && request.resource.data.requesterId == resource.data.requesterId
-        && (request.resource.data.status in ['approved', 'rejected'])
-        && request.resource.data.reviewedBy is string
-        && isRoomAdmin(getRoom(resource.data.groupId), request.resource.data.reviewedBy);
-      allow delete: if isValidId(requestId);
+      allow get: if isSignedIn() && isValidId(requestId)
+        && (
+          existing().requesterId == request.auth.uid ||
+          existing().groupOwnerId == request.auth.uid ||
+          isUidInList(existing(), 'groupAdminIds', request.auth.uid)
+        );
+      allow list: if isSignedIn()
+        && (
+          resource.data.requesterId == request.auth.uid ||
+          resource.data.groupOwnerId == request.auth.uid ||
+          (resource.data.groupAdminIds is list && request.auth.uid in resource.data.groupAdminIds)
+        );
+      allow create: if isSignedIn() && isValidId(requestId) && isValidJoinRequest(incoming())
+        && incoming().id == requestId
+        && incoming().requesterId == request.auth.uid
+        && incoming().status == 'pending'
+        && exists(/databases/$(database)/documents/rooms/$(incoming().groupId))
+        && !isRoomMember(getRoom(incoming().groupId), request.auth.uid);
+      allow update: if isSignedIn() && isValidId(requestId) && isValidJoinRequest(incoming())
+        && existing().status == 'pending'
+        && incoming().id == existing().id
+        && incoming().groupId == existing().groupId
+        && incoming().requesterId == existing().requesterId
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['approved', 'rejected']
+        && incoming().reviewedBy == request.auth.uid
+        && isRoomAdmin(getRoom(existing().groupId), request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAt']);
+      allow delete: if isSignedIn() && isValidId(requestId)
+        && (existing().requesterId == request.auth.uid || isRoomAdmin(getRoom(existing().groupId), request.auth.uid));
     }
 
-    // Direct contact & communication authorization requests
+    // Scoped direct contact requests with terminal status lock
     match /contact_requests/{requestId} {
-      allow read: if true;
-      allow create: if isValidId(requestId) && isValidContactRequest(request.resource.data) && request.resource.data.id == requestId
-        && request.resource.data.status == 'pending'
-        && request.resource.data.senderId != request.resource.data.receiverId;
-      allow update: if isValidId(requestId) && isValidContactRequest(request.resource.data) && request.resource.data.id == requestId
-        && resource.data.status == 'pending'
-        && (request.resource.data.status in ['accepted', 'rejected']);
-      allow delete: if isValidId(requestId);
+      allow get: if isSignedIn() && isValidId(requestId)
+        && (existing().senderId == request.auth.uid || existing().receiverId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(requestId) && isValidContactRequest(incoming())
+        && incoming().id == requestId
+        && incoming().senderId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().senderId != incoming().receiverId;
+      allow update: if isSignedIn() && isValidId(requestId) && isValidContactRequest(incoming())
+        && existing().status == 'pending'
+        && existing().receiverId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().senderId == existing().senderId
+        && incoming().receiverId == existing().receiverId
+        && incoming().createdAt == existing().createdAt
+        && incoming().status in ['accepted', 'rejected']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'respondedAt']);
+      allow delete: if isSignedIn() && isValidId(requestId)
+        && (existing().senderId == request.auth.uid || existing().receiverId == request.auth.uid);
     }
 
-    // In-app notifications
+    // Strictly recipient-owned in-app notifications
     match /notifications/{notificationId} {
-      allow read: if true;
-      allow create: if isValidId(notificationId) && isValidNotification(request.resource.data) && request.resource.data.id == notificationId;
-      allow update: if isValidId(notificationId) && isValidNotification(request.resource.data) && request.resource.data.id == notificationId;
-      allow delete: if isValidId(notificationId);
+      allow get: if isSignedIn() && isValidId(notificationId) && existing().recipientId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.recipientId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming())
+        && incoming().id == notificationId
+        && incoming().read == false
+        && (!('senderId' in incoming()) || incoming().senderId == request.auth.uid);
+      allow update: if isSignedIn() && isValidId(notificationId) && isValidNotification(incoming())
+        && existing().recipientId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().recipientId == existing().recipientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isSignedIn() && isValidId(notificationId) && existing().recipientId == request.auth.uid;
     }
 
-    // WebRTC Real-Time Call Signaling
+    // Scoped WebRTC Call Signaling & Master-Gated Candidate Subcollections
     match /calls/{callId} {
-      allow read: if true;
-      allow create, update: if isValidId(callId) && isValidCall(request.resource.data) && request.resource.data.id == callId;
-      allow delete: if isValidId(callId);
+      allow get: if isSignedIn() && isValidId(callId)
+        && (existing().callerId == request.auth.uid || existing().receiverId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.callerId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(callId) && isValidCall(incoming())
+        && incoming().id == callId
+        && incoming().callerId == request.auth.uid
+        && incoming().status == 'calling';
+      allow update: if isSignedIn() && isValidId(callId) && isValidCall(incoming())
+        && !(existing().status in ['rejected', 'ended'])
+        && incoming().id == existing().id
+        && incoming().callerId == existing().callerId
+        && incoming().receiverId == existing().receiverId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (existing().callerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'offer', 'answer', 'renegotiateBy', 'callerMuted', 'callerCameraOff'])) ||
+          (existing().receiverId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'offer', 'answer', 'renegotiateBy', 'receiverMuted', 'receiverCameraOff']))
+        );
+      allow delete: if isSignedIn() && isValidId(callId)
+        && (existing().callerId == request.auth.uid || existing().receiverId == request.auth.uid);
 
       match /callerCandidates/{candId} {
-        allow read, write: if isValidId(callId) && isValidId(candId);
+        allow get, list: if isSignedIn() && isValidId(callId)
+          && (getCall(callId).callerId == request.auth.uid || getCall(callId).receiverId == request.auth.uid);
+        allow create: if isSignedIn() && isValidId(callId) && isValidId(candId)
+          && isValidCallCandidate(incoming())
+          && exists(/databases/$(database)/documents/calls/$(callId))
+          && (getCall(callId).callerId == request.auth.uid || getCall(callId).receiverId == request.auth.uid);
+        allow update, delete: if false;
       }
 
       match /receiverCandidates/{candId} {
-        allow read, write: if isValidId(callId) && isValidId(candId);
+        allow get, list: if isSignedIn() && isValidId(callId)
+          && (getCall(callId).callerId == request.auth.uid || getCall(callId).receiverId == request.auth.uid);
+        allow create: if isSignedIn() && isValidId(callId) && isValidId(candId)
+          && isValidCallCandidate(incoming())
+          && exists(/databases/$(database)/documents/calls/$(callId))
+          && (getCall(callId).callerId == request.auth.uid || getCall(callId).receiverId == request.auth.uid);
+        allow update, delete: if false;
       }
     }
   }

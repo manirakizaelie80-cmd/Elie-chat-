@@ -10,7 +10,13 @@ import {
   getDocs,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
+import {
+  db,
+  handleFirestoreError,
+  isFirebaseSessionAuthenticated,
+  isQuotaSaverActive,
+  OperationType,
+} from '../firebase';
 import { InAppNotification } from '../types';
 
 const NOTIFS_CACHE_PREFIX = 'elie_cached_notifs_v1_';
@@ -46,23 +52,23 @@ export async function createInAppNotification(params: {
   senderId?: string;
   senderName?: string;
 }): Promise<void> {
-  if (isQuotaSaverActive()) return;
+  if (!isFirebaseSessionAuthenticated() || isQuotaSaverActive()) return;
   const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const notifRef = doc(db, 'notifications', notifId);
 
-  const notif: InAppNotification = {
+  const notif: Record<string, any> = {
     id: notifId,
     recipientId: params.recipientId,
     type: params.type,
-    title: params.title,
-    message: params.message,
-    targetId: params.targetId,
-    isGroup: params.isGroup,
-    senderId: params.senderId,
-    senderName: params.senderName,
+    title: params.title.slice(0, 100),
+    message: params.message.slice(0, 300),
     read: false,
     createdAt: Date.now(),
   };
+  if (params.targetId) notif.targetId = params.targetId;
+  if (params.isGroup !== undefined) notif.isGroup = params.isGroup;
+  if (params.senderId) notif.senderId = params.senderId;
+  if (params.senderName) notif.senderName = params.senderName.slice(0, 100);
 
   try {
     await setDoc(notifRef, notif);
@@ -85,7 +91,7 @@ export function subscribeUserNotifications(
     callback(cached);
   }
 
-  if (isQuotaSaverActive()) {
+  if (!isFirebaseSessionAuthenticated(userId) || isQuotaSaverActive()) {
     return () => {};
   }
 
@@ -113,7 +119,7 @@ export function subscribeUserNotifications(
 }
 
 export async function markNotificationAsRead(notificationId: string): Promise<void> {
-  if (isQuotaSaverActive()) return;
+  if (!isFirebaseSessionAuthenticated() || isQuotaSaverActive()) return;
   const ref = doc(db, 'notifications', notificationId);
   try {
     await updateDoc(ref, {
@@ -125,7 +131,7 @@ export async function markNotificationAsRead(notificationId: string): Promise<vo
 }
 
 export async function markAllNotificationsAsRead(userId: string): Promise<void> {
-  if (!userId || isQuotaSaverActive()) return;
+  if (!userId || !isFirebaseSessionAuthenticated(userId) || isQuotaSaverActive()) return;
   try {
     const q = query(
       collection(db, 'notifications'),

@@ -64,20 +64,28 @@ export const GroupManagementModal: React.FC<GroupManagementModalProps> = ({
   // Real-time listener for join requests (Admin only)
   useEffect(() => {
     if (!isAdmin) return;
-    const unsubscribe = subscribeGroupJoinRequests(group.id, (reqs) => {
-      setJoinRequests(reqs);
-    });
+    const unsubscribe = subscribeGroupJoinRequests(
+      group.id,
+      (reqs) => {
+        setJoinRequests(reqs);
+      },
+      currentUser.id
+    );
     return () => unsubscribe();
-  }, [group.id, isAdmin]);
+  }, [group.id, isAdmin, currentUser.id]);
 
   // Real-time listener for pending invitations (Admins can view and revoke)
   useEffect(() => {
     if (!isAdmin) return;
-    const unsubscribe = subscribeGroupPendingInvitations(group.id, (invs) => {
-      setPendingInvitations(invs);
-    });
+    const unsubscribe = subscribeGroupPendingInvitations(
+      group.id,
+      (invs) => {
+        setPendingInvitations(invs);
+      },
+      currentUser.id
+    );
     return () => unsubscribe();
-  }, [group.id, isAdmin]);
+  }, [group.id, isAdmin, currentUser.id]);
 
   // Filter users for inviting
   const currentMemberIds = group.memberIds || [group.createdById];

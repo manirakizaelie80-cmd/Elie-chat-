@@ -34,8 +34,9 @@ import { isLowBandwidthConnection } from './utils/networkSaver';
 import { enableNetwork } from 'firebase/firestore';
 import { db, subscribeQuotaStatus, QuotaStatus, clearQuotaExhausted, testConnection, isQuotaSaverActive } from './firebase';
 import { PeerMeshManager } from './utils/peerMesh';
+import { RealtimeWsClient } from './utils/realtimeWs';
 import { getUserMediaSafe, buildMediaConstraints, acquireCameraTrack } from './utils/mediaFallback';
-import { saveUserRealtime, countOnlineUsers } from './utils/userSync';
+import { saveUserRealtime, countOnlineUsers, loadPrivateUserInfo } from './utils/userSync';
 import { 
   subscribeUserContactsRealtime,
   subscribeIncomingContactRequests,
@@ -500,23 +501,41 @@ export default function App() {
     }
   };
 
-  // Firebase Auth sync listener
+  // Firebase Auth sync listener (hydrates owner-only PII from /users/{uid}/private/info)
   useEffect(() => {
     const unsubscribe = subscribeAuthState((fbUser) => {
       if (fbUser) {
-        setCurrentUser((prev) => {
-          if (prev.id === fbUser.uid) return prev;
-          const updated: User = {
-            ...prev,
-            id: fbUser.uid,
-            name: fbUser.displayName || prev.name,
-            email: fbUser.email || undefined,
-            avatar: fbUser.photoURL || prev.avatar,
-            lastActive: Date.now(),
-          };
-          saveUserRealtime(updated, selfPeerId).catch(console.error);
-          return updated;
-        });
+        loadPrivateUserInfo(fbUser.uid)
+          .then((priv) => {
+            setCurrentUser((prev) => {
+              const updated: User = {
+                ...prev,
+                ...(priv || {}),
+                id: fbUser.uid,
+                name: fbUser.displayName || prev.name,
+                email: priv?.email || fbUser.email || prev.email,
+                avatar: fbUser.photoURL || prev.avatar,
+                lastActive: Date.now(),
+              };
+              saveUserRealtime(updated, selfPeerId).catch(console.error);
+              return updated;
+            });
+          })
+          .catch(() => {
+            setCurrentUser((prev) => {
+              if (prev.id === fbUser.uid) return prev;
+              const updated: User = {
+                ...prev,
+                id: fbUser.uid,
+                name: fbUser.displayName || prev.name,
+                email: fbUser.email || undefined,
+                avatar: fbUser.photoURL || prev.avatar,
+                lastActive: Date.now(),
+              };
+              saveUserRealtime(updated, selfPeerId).catch(console.error);
+              return updated;
+            });
+          });
       }
     });
     return () => unsubscribe();
@@ -574,7 +593,80 @@ export default function App() {
     peerMeshRef.current?.updateCurrentUser(currentUser);
   }, [currentUser]);
 
-  // Initialize PeerMesh for zero-Firestore-write typing indicators and multi-user group stage calls
+  const realtimeWsRef = useRef<RealtimeWsClient | null>(null);
+
+  const upsertIncomingMessageFast = useCallback((incoming: Message) => {
+    const me = currentUserRef.current.id;
+    const belongsToActive = incoming.isGroup
+      ? activeDirectUserIdRef.current === null && activeRoomIdRef.current === incoming.targetId
+      : (incoming.senderId === me && incoming.targetId === activeDirectUserIdRef.current) ||
+        (incoming.senderId === activeDirectUserIdRef.current && incoming.targetId === me);
+
+    if (belongsToActive) {
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === incoming.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], ...incoming };
+          messagesRef.current = next;
+          return next;
+        }
+        const next = [...prev, incoming];
+        messagesRef.current = next;
+        return next;
+      });
+    }
+
+    setAllRecentMessages((prev) => {
+      const idx = prev.findIndex((m) => m.id === incoming.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], ...incoming };
+        return next;
+      }
+      return [...prev, incoming];
+    });
+  }, []);
+
+  // Direct WebSocket for <1s instant message & voice-note delivery on both sides
+  useEffect(() => {
+    const wsClient = new RealtimeWsClient(currentUserRef.current, {
+      onNewMessage: (msg) => {
+        upsertIncomingMessageFast(msg);
+      },
+      onMessageUpdated: (messageId, updates) => {
+        setMessages((prev) => {
+          const next = prev.map((m) => (m.id === messageId ? { ...m, ...updates } : m));
+          messagesRef.current = next;
+          return next;
+        });
+        setAllRecentMessages((prev) =>
+          prev.map((m) => (m.id === messageId ? { ...m, ...updates } : m))
+        );
+      },
+      onReactionUpdated: (messageId, reactions) => {
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions } : m)));
+      },
+      onTyping: (userId, userName, targetId, _isGroup, isTyping) => {
+        setTypingUsers((prev) => {
+          const filtered = prev.filter((t) => !(t.userId === userId && t.targetId === targetId));
+          return isTyping ? [...filtered, { userId, userName, targetId }] : filtered;
+        });
+      },
+      onRoomCreated: (room) => {
+        setRooms((prev) => (prev.some((r) => r.id === room.id) ? prev : [...prev, room]));
+      },
+    });
+    realtimeWsRef.current = wsClient;
+    return () => {
+      wsClient.destroy();
+      if (realtimeWsRef.current === wsClient) {
+        realtimeWsRef.current = null;
+      }
+    };
+  }, [currentUser.id, upsertIncomingMessageFast]);
+
+  // Initialize PeerMesh for instant zero-latency typing, peer messages, reactions & group calls
   useEffect(() => {
     const mesh = new PeerMeshManager(currentUserRef.current, {
       onSelfPeerId: (id) => {
@@ -583,8 +675,12 @@ export default function App() {
       onUserJoined: () => {},
       onUserLeft: () => {},
       onUsersSync: () => {},
-      onNewMessage: () => {},
-      onReactionUpdated: () => {},
+      onNewMessage: (msg) => {
+        upsertIncomingMessageFast(msg);
+      },
+      onReactionUpdated: (messageId, reactions) => {
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions } : m)));
+      },
       onTyping: (userId, userName, targetId, isTyping) => {
         setTypingUsers((prev) => {
           const filtered = prev.filter((t) => !(t.userId === userId && t.targetId === targetId));
@@ -636,7 +732,9 @@ export default function App() {
       onPeerSpeaking: (peerId, isSpeaking) => {
         setSpeakingPeers((prev) => ({ ...prev, [peerId]: isSpeaking }));
       },
-      onRoomCreated: () => {},
+      onRoomCreated: (room) => {
+        setRooms((prev) => (prev.some((r) => r.id === room.id) ? prev : [...prev, room]));
+      },
     });
 
     peerMeshRef.current = mesh;
@@ -646,7 +744,7 @@ export default function App() {
         peerMeshRef.current = null;
       }
     };
-  }, [currentUser.id]);
+  }, [currentUser.id, upsertIncomingMessageFast]);
 
   const lastUserInteractionRef = useRef<number>(Date.now());
   const lastPresenceSavedRef = useRef<number>(0);
@@ -948,7 +1046,7 @@ export default function App() {
     };
   }, [currentUser.id, quotaSyncVersion]);
 
-  // Real-Time Firestore Subscription: Channels & Groups
+  // Real-Time Firestore Subscription: Channels & Groups (scoped public + member rooms)
   useEffect(() => {
     const unsubscribe = subscribeRoomsRealtime((firestoreRooms) => {
       // Seed missing default rooms at most once across sessions to avoid repeat writes
@@ -980,12 +1078,12 @@ export default function App() {
         firestoreRooms.forEach((r) => map.set(r.id, r));
         return Array.from(map.values());
       });
-    });
+    }, currentUser.id);
 
     return () => {
       unsubscribe();
     };
-  }, [quotaSyncVersion]);
+  }, [currentUser.id, quotaSyncVersion]);
 
   // Real-Time Firestore Subscriptions: Group Invitations, Join Requests & In-App Notifications
   useEffect(() => {
@@ -1022,11 +1120,8 @@ export default function App() {
   }, []);
 
   const handleLoadEarlierMessages = useCallback(() => {
-    setIsLoadingEarlierMessages(true);
     setMessagePageSize((prev) => prev + (isLowBandwidthConnection() ? 12 : 20));
-    setTimeout(() => {
-      setIsLoadingEarlierMessages(false);
-    }, 400);
+    setIsLoadingEarlierMessages(false);
   }, []);
 
   const canAccessActiveConversation = useMemo(() => {
@@ -1067,6 +1162,7 @@ export default function App() {
       setMessages(cachedMsgs);
     }
 
+    const activeRoomObj = isGroup ? rooms.find((r) => r.id === targetId) : undefined;
     const unsubscribe = subscribeConversationMessages(
       conversationId,
       (cloudMessages: Message[]) => {
@@ -1090,7 +1186,12 @@ export default function App() {
           currentUser.readReceiptsEnabled !== false
         ).catch(console.error);
       },
-      messagePageSize
+      messagePageSize,
+      {
+        isGroup,
+        isPrivateRoom: Boolean(activeRoomObj?.isPrivate),
+        currentUserId: currentUser.id,
+      }
     );
 
     return () => {
@@ -1189,7 +1290,7 @@ export default function App() {
           }).catch(() => {});
         }
       });
-    });
+    }, 15, currentUser.id);
 
     return () => {
       unsubscribe();
@@ -1987,13 +2088,18 @@ export default function App() {
       timestamp: Date.now(),
     };
 
-    // Instant local state update (< 0.1ms)
+    // Instant local state update (< 0.1ms) + instant WebSocket/WebRTC delivery
     messagesRef.current = [...messagesRef.current, newMsg];
     setMessages((prev) => [...prev, newMsg]);
 
-    // Defer cloud write if uploading local media/voice note ('sending'); saves double base64 write units
     if (payload.status !== 'sending') {
-      await saveMessageRealtime(newMsg).catch(console.error);
+      realtimeWsRef.current?.sendChatMessage(newMsg);
+      peerMeshRef.current?.sendMessage(newMsg);
+      const room = isGroup ? rooms.find((r) => r.id === targetId) : undefined;
+      await saveMessageRealtime(newMsg, {
+        isPrivateRoom: Boolean(room?.isPrivate),
+        roomMemberIds: room?.memberIds,
+      }).catch(console.error);
     }
 
     return msgId;
@@ -2010,9 +2116,24 @@ export default function App() {
     }
     setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, ...updates } : m)));
 
-    // 2. Permanently persist full message (if deferred during 'sending') or media fields once
+    // 2. Broadcast update over WebSocket immediately + persist to Firestore
+    if (merged) {
+      realtimeWsRef.current?.updateChatMessage(
+        messageId,
+        merged.targetId,
+        merged.isGroup,
+        merged.senderId,
+        updates
+      );
+    }
     if (existing?.status === 'sending' && merged && merged.status !== 'sending') {
-      await saveMessageRealtime(merged).catch(console.error);
+      realtimeWsRef.current?.sendChatMessage(merged);
+      peerMeshRef.current?.sendMessage(merged);
+      const room = merged.isGroup ? rooms.find((r) => r.id === merged.targetId) : undefined;
+      await saveMessageRealtime(merged, {
+        isPrivateRoom: Boolean(room?.isPrivate),
+        roomMemberIds: room?.memberIds,
+      }).catch(console.error);
     } else {
       await updateMessageMediaRealtime(messageId, updates).catch(console.error);
     }
@@ -2020,6 +2141,21 @@ export default function App() {
 
   // Send Reaction
   const handleSendReaction = (messageId: string, emoji: string) => {
+    realtimeWsRef.current?.sendReaction(messageId, emoji);
+    const targetMsg = messagesRef.current.find((m) => m.id === messageId);
+    if (targetMsg) {
+      const currentUsers = targetMsg.reactions[emoji] || [];
+      const hasReacted = currentUsers.includes(currentUser.id);
+      const nextUsers = hasReacted
+        ? currentUsers.filter((id) => id !== currentUser.id)
+        : [...currentUsers, currentUser.id];
+      const nextReactions = { ...targetMsg.reactions, [emoji]: nextUsers };
+      if (nextUsers.length === 0) {
+        delete nextReactions[emoji];
+      }
+      peerMeshRef.current?.sendReaction(messageId, nextReactions);
+      updateMessageReactionsRealtime(messageId, nextReactions).catch(console.error);
+    }
     setMessages((prev) =>
       prev.map((m) => {
         if (m.id !== messageId) return m;
@@ -2032,7 +2168,6 @@ export default function App() {
         if (nextUsers.length === 0) {
           delete nextReactions[emoji];
         }
-        updateMessageReactionsRealtime(messageId, nextReactions).catch(console.error);
         return { ...m, reactions: nextReactions };
       })
     );
@@ -2043,6 +2178,7 @@ export default function App() {
     const isGroup = activeDirectUserId === null;
     const targetId = isGroup ? activeRoomId! : activeDirectUserId!;
     if (!targetId || targetId === META_AI_ROOM_ID) return;
+    realtimeWsRef.current?.sendTyping(targetId, isGroup, isTyping);
     if (peerMeshRef.current) {
       peerMeshRef.current.sendTyping(targetId, isGroup, isTyping);
     }
@@ -2071,7 +2207,11 @@ export default function App() {
     };
 
     setMessages((prev) => [...prev, newMsg]);
-    await saveMessageRealtime(newMsg).catch(console.error);
+    const room = isGroup ? rooms.find((r) => r.id === targetId) : undefined;
+    await saveMessageRealtime(newMsg, {
+      isPrivateRoom: Boolean(room?.isPrivate),
+      roomMemberIds: room?.memberIds,
+    }).catch(console.error);
   };
 
   // Filter messages for current active room or direct user

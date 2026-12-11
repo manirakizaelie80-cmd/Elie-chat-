@@ -1,6 +1,6 @@
 import { ref, uploadBytes, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
 import { doc, updateDoc } from 'firebase/firestore';
-import { storage, db } from '../firebase';
+import { storage, db, isFirebaseSessionAuthenticated } from '../firebase';
 
 export const DEFAULT_AVATAR = '/images/avatar_elie_1790670827487.jpg';
 
@@ -292,14 +292,16 @@ export async function uploadUserProfilePhoto(params: {
   }
 
   // 2. Persist new avatar URL to authenticated user's record in Firestore
-  try {
-    const userRef = doc(db, 'users', userId);
-    await updateDoc(userRef, {
-      avatar: finalUrl,
-      lastActive: Date.now(),
-    });
-  } catch (firestoreError) {
-    console.warn('Firestore user avatar update note:', firestoreError);
+  if (isFirebaseSessionAuthenticated(userId)) {
+    try {
+      const userRef = doc(db, 'users', userId);
+      await updateDoc(userRef, {
+        avatar: finalUrl,
+        lastActive: Date.now(),
+      });
+    } catch (firestoreError) {
+      console.warn('Firestore user avatar update note:', firestoreError);
+    }
   }
 
   // 3. Update active session in localStorage
@@ -329,15 +331,17 @@ export async function removeUserProfilePhoto(userId: string): Promise<string> {
 
   const defaultAvatar = DEFAULT_AVATAR;
 
-  // 1. Update Firestore
-  try {
-    const userRef = doc(db, 'users', userId);
-    await updateDoc(userRef, {
-      avatar: defaultAvatar,
-      lastActive: Date.now(),
-    });
-  } catch (firestoreError) {
-    console.warn('Firestore remove avatar note:', firestoreError);
+  // 1. Update Firestore when authenticated
+  if (isFirebaseSessionAuthenticated(userId)) {
+    try {
+      const userRef = doc(db, 'users', userId);
+      await updateDoc(userRef, {
+        avatar: defaultAvatar,
+        lastActive: Date.now(),
+      });
+    } catch (firestoreError) {
+      console.warn('Firestore remove avatar note:', firestoreError);
+    }
   }
 
   // 2. Update localStorage

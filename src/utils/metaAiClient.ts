@@ -208,6 +208,14 @@ export function loadMetaAiHistory(userId: string): MetaAiEntry[] {
   }
 }
 
+function dispatchMetaAiSyncEvent(userId: string): void {
+  if (typeof window === 'undefined') return;
+  const trimmed = userId.trim();
+  window.setTimeout(() => {
+    window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT, { detail: { userId: trimmed } }));
+  }, 0);
+}
+
 export function saveMetaAiHistory(entries: MetaAiEntry[], userId: string): void {
   if (typeof window === 'undefined' || !userId?.trim()) return;
   const clean = entries
@@ -223,12 +231,12 @@ export function saveMetaAiHistory(entries: MetaAiEntry[], userId: string): void 
     .map((item) => ({ ...item, isStreaming: false }));
   try {
     localStorage.setItem(getUserHistoryStorageKey(userId), JSON.stringify(clean));
-    window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT, { detail: { userId: userId.trim() } }));
+    dispatchMetaAiSyncEvent(userId);
   } catch {
     try {
       const compactClean = clean.map(({ userImageUrl: _dropped, ...rest }) => rest);
       localStorage.setItem(getUserHistoryStorageKey(userId), JSON.stringify(compactClean));
-      window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT, { detail: { userId: userId.trim() } }));
+      dispatchMetaAiSyncEvent(userId);
     } catch {
       // ignore storage quota errors
     }
@@ -246,7 +254,7 @@ export function clearMetaAiHistory(userId: string): void {
         clientAnswerCache.delete(key);
       }
     }
-    window.dispatchEvent(new CustomEvent(META_AI_SYNC_EVENT, { detail: { userId: userId.trim() } }));
+    dispatchMetaAiSyncEvent(userId);
   } catch {
     // ignore
   }

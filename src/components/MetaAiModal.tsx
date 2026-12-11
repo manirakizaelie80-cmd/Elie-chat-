@@ -105,16 +105,26 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const isStreamingLocallyRef = useRef(false);
+  const pendingSaveUserIdRef = useRef<string | null>(null);
 
   // Reload strictly scoped per-user Meta AI history when the logged-in user changes
   useEffect(() => {
     abortControllerRef.current?.abort();
     isStreamingLocallyRef.current = false;
+    pendingSaveUserIdRef.current = null;
     setIsLoading(false);
     setErrorMsg(null);
     setPendingImage(null);
     setEntries(loadMetaAiHistory(userId));
   }, [userId]);
+
+  // Persist finalized Meta AI history after render commit rather than inside a setState updater
+  useEffect(() => {
+    const userIdToSave = pendingSaveUserIdRef.current;
+    if (!userIdToSave || userIdToSave !== userId) return;
+    pendingSaveUserIdRef.current = null;
+    saveMetaAiHistory(entries, userIdToSave);
+  }, [entries, userId]);
 
   // Sync with in-app Meta AI chat history for this user only
   useEffect(() => {
@@ -229,8 +239,9 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
         isStreamingLocallyRef.current = false;
         setIsLoading(false);
         setStatusText('');
-        setEntries((prev) => {
-          const updated = prev.map((item) =>
+        pendingSaveUserIdRef.current = userId;
+        setEntries((prev) =>
+          prev.map((item) =>
             item.id === assistantId
               ? {
                   ...item,
@@ -241,21 +252,16 @@ export const MetaAiModal: React.FC<MetaAiModalProps> = ({
                   isStreaming: false,
                 }
               : item
-          );
-          saveMetaAiHistory(updated, userId);
-          return updated;
-        });
+          )
+        );
       },
       onError: (errText) => {
         isStreamingLocallyRef.current = false;
         setIsLoading(false);
         setStatusText('');
         setErrorMsg(errText);
-        setEntries((prev) => {
-          const cleaned = prev.filter((item) => item.id !== assistantId);
-          saveMetaAiHistory(cleaned, userId);
-          return cleaned;
-        });
+        pendingSaveUserIdRef.current = userId;
+        setEntries((prev) => prev.filter((item) => item.id !== assistantId));
       },
     });
   };

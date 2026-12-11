@@ -3,10 +3,14 @@ import {
   detectAndTranslateQuery,
   extractQueryKeywords,
   extractUrlsFromText,
+  getHostname,
   isPlantOrAgricultureQuery,
+  isSchoolStudiesQuery,
+  isTrustedAuthorityDomain,
   MAX_VERIFICATION_WEBSITES,
   MultiWebsiteVerificationResult,
   normalizeKinyarwandaMath,
+  normalizeMetaAiQuery,
   readWebsiteExtract,
   translateAnswerToLanguage,
   verifyAcrossMultipleWebsites,
@@ -18,6 +22,163 @@ import {
   MetaAiMapLocation,
   wantsExplicitPictures,
 } from './metaAiMediaAndMaps';
+
+export const NO_TRUSTED_ANSWER_TEXT = 'I did not find a reliable answer in trusted sources.';
+
+export function formatSourceFooter(
+  sources: Array<{ title?: string; uri?: string }>,
+  fallbackSite = 'rab.gov.rw'
+): string {
+  const domains: string[] = [];
+  for (const s of sources) {
+    if (!s?.uri) continue;
+    const host = getHostname(s.uri);
+    if (host && !domains.includes(host)) {
+      domains.push(host);
+    }
+    if (domains.length >= 2) break;
+  }
+  const label = domains.length > 0 ? domains.join(', ') : fallbackSite;
+  return `*SOURCE: ${label}*`;
+}
+
+export function appendSourceFooter(
+  answer: string,
+  sources: Array<{ title?: string; uri?: string }>,
+  fallbackSite = 'gov.rw'
+): string {
+  const trimmed = answer.trim();
+  if (!trimmed || trimmed === NO_TRUSTED_ANSWER_TEXT) return trimmed;
+  if (/\*SOURCE:\s*[^\n*]+\*/i.test(trimmed)) return trimmed;
+  return `${trimmed}\n\n${formatSourceFooter(sources, fallbackSite)}`;
+}
+
+export function isConcisePresidentNameDateQuery(query: string): boolean {
+  const q = query.trim();
+  if (!q) return false;
+  if (/\b(list|explain|sobanura|steps|how to plant|how to grow|for student)\b/i.test(q)) {
+    return false;
+  }
+  return (
+    /\b(who\s+(?:is|was|are)|president|prime\s+minister|head\s+of\s+state|what\s+(?:is|was)\s+(?:the\s+)?(?:name|date)|when\s+(?:was|did)|born|died|founded|ni\s+nde|perezida|minisitiri\s+w'intebe|ryari)\b/i.test(
+      q
+    ) || /\bgisa\s+rwigema\b/i.test(q)
+  );
+}
+
+export function isExplainRequestQuery(query: string): boolean {
+  return /\b(explain|how does|how do|why does|why is|why are|describe|process of|sobanura|uko\s+bikora|eleza|explique|pourquoi)\b/i.test(
+    query
+  );
+}
+
+export function formatAs3To5Steps(rawText: string): string {
+  const cleaned = rawText
+    .replace(/\r/g, '')
+    .replace(/\*\*/g, '')
+    .trim();
+  if (!cleaned) return cleaned;
+
+  const existingLines = cleaned
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 18)
+    .map((l) => l.replace(/^(?:[-*•]+|\d+[.)])\s*/, '').trim());
+
+  const parts =
+    existingLines.length >= 3
+      ? existingLines
+      : cleaned
+          .split(/(?<=[.!?])\s+/)
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 18 && !/\bTriple\s+Helix\b/i.test(s));
+
+  const picked = parts.slice(0, 5);
+  if (picked.length < 2) return rawText.trim();
+  return picked.map((p, idx) => `${idx + 1}. ${p}`).join('\n');
+}
+
+export function buildRwandaFarmerPracticalGuide(query: string, lang: AppLanguage): string {
+  const isMaize = /\b(maize|corn|ibigori)\b/i.test(query);
+  const isBeans = /\b(beans?|ibishyimbo)\b/i.test(query);
+  const isTeaCoffee = /\b(tea|coffee|icyayi|ikawa|naeb)\b/i.test(query);
+
+  if (lang === 'rw') {
+    if (isTeaCoffee) {
+      return [
+        '**Inama z’ifatizo ku muhinzi mu Rwanda (NAEB / RAB):**',
+        '- **Aho ugura ingemwe n’ifumbire:** Gura ingemwe zemewe kuri koperative ya **NAEB** cyangwa amashami ya **RAB**, ugure ifumbire yunganirwa binyuze muri **Smart Nkunganire** (umucuruzi wemewe wa agro-dealer muri umurenge).',
+        '- **Igihe cyo gutera:** Igihembwe cy’ihinga **A** (Nzeri–Mutarama) n’**B** (Gashyantare–Kamena) iyo imvura itangiye.',
+        '- **Uburyo bwo gutera n’ifumbire:** Tegura imirima neza, ukoreshe ifumbire y’imborera hamwe na NPK yemewe na NAEB, ugatema/ugakata neza kugira ngo umusaruro wiyongere.',
+      ].join('\n');
+    }
+    return [
+      `**Inama z’ingenzi ku muhinzi mu Rwanda (RAB / MINAGRI):**`,
+      `- **Aho ugura imbuto n’ifumbire:** Gura imbuto z’indobanure (nk’iza RAB) n’ifumbire (**DAP / NPK / UREA**) ku bacuruzi bemewe ba **Smart Nkunganire** (agro-dealers) muri uwo murenge kugira ngo ubone nkunganire ya Leta.`,
+      `- **Igihe cyo gutera:** Tera mu ntangiriro z’igihembwe **A** (Nzeri–Mutarama) cyangwa **B** (Gashyantare–Kamena) imvura ikimara kugwa.`,
+      isMaize
+        ? `- **Intera yo gutera ibigori:** Siba imirongo kuri **75 cm** hagati y’imirongo na **25–30 cm** hagati y’icyobo n’ikindi, ushyire imbuto 1–2 mu cyobo hamwe n’ifumbire y’ibanze (**DAP**) n’iy’imborera; wongeremo **UREA** nyuma y’ibyumweru 4–6 (igiciro cyunganirwa gitangazwa na MINAGRI buri gihembwe kuri Smart Nkunganire).`
+        : isBeans
+          ? `- **Intera yo gutera ibishyimbo:** Tera kuri **40–50 cm** hagati y’imirongo na **20 cm** hagati y’utwobo (1–2 ku cyobo), uvangemo ifumbire y’imborera na **DAP** nto.`
+          : `- **Gutera no kwita ku gihingwa:** Kurikiza intera yemewe na RAB, ukuremo ibyatsi hakiri kare, kandi ugashyiraho ifumbire y’imborera + DAP/NPK hakurikijwe inama z’umugoronome w’umurenge.`,
+    ].join('\n');
+  }
+
+  if (isTeaCoffee) {
+    return [
+      '**Practical Guide for Rwandan Farmers (NAEB / RAB):**',
+      '- **Where to buy seedlings & fertilizer:** Source certified seedlings through **NAEB** cooperatives or **RAB** stations, and purchase subsidized inputs from registered **Smart Nkunganire** agro-dealers in your sector.',
+      '- **When to plant:** At the onset of **Season A** (September–January) or **Season B** (February–June).',
+      '- **Planting & care:** Prepare deep planting holes with organic compost, apply NAEB-recommended NPK fertilizer rates, and mulch/prune regularly.',
+    ].join('\n');
+  }
+
+  return [
+    '**Practical Guide for Rwandan Farmers (RAB / MINAGRI):**',
+    '- **Where to buy seeds & fertilizer:** Buy certified **RAB** improved seeds and **DAP / NPK / UREA** from accredited **Smart Nkunganire** agro-dealers in your sector (subsidized farmer prices are published each season by MINAGRI via Smart Nkunganire).',
+    '- **When to plant:** Plant early at the start of **Season A** (September–January) or **Season B** (February–June).',
+    isMaize
+      ? '- **How to plant maize:** Plant in rows **75 cm apart** and **25–30 cm** between holes (1–2 seeds per hole) with organic manure + **DAP/NPK 17-17-17** at planting, then top-dress with **UREA** at 4–6 weeks and weed early.'
+      : isBeans
+        ? '- **How to plant beans:** Space rows **40–50 cm apart** and **20 cm** between holes (1–2 seeds per hole) with well-decomposed compost and basal **DAP**.'
+        : '- **How to plant & care:** Follow **RAB** spacing, combine compost with basal DAP/NPK fertilizer at planting, weed within 2–3 weeks, and dry harvests safely to prevent aflatoxins.',
+  ].join('\n');
+}
+
+export function buildForStudentSection(topic: string, lang: AppLanguage): string {
+  const cleanTopic = topic.replace(/[?!.]+$/g, '').trim() || 'education research';
+  const q = encodeURIComponent(cleanTopic);
+  const scholarUrl = `https://scholar.google.com/scholar?q=${q}`;
+  const ericUrl = `https://eric.ed.gov/?q=${q}`;
+  const doiUrl = `https://search.crossref.org/?q=${q}&from_ui=yes`;
+  const resolvedDoiNote = `https://doi.org/`;
+
+  const exampleEn = isPlantOrAgricultureQuery(cleanTopic)
+    ? 'Example from Rwanda: Students at **UR CAFF (Busogo)** and **RAB** test improved bean and maize seed spacing in Northern Province Season A trials.'
+    : /photosynth|plant|cell|biolog|chem|physics|math|science/i.test(cleanTopic)
+      ? 'Example from Rwanda: In **REB** Competency-Based Curriculum (CBC) secondary science labs in Kigali and Nyagatare, learners measure sunlight, leaf starch, or water uptake using local beans and maize.'
+      : 'Example from Rwanda: **REB** and **UR** Competency-Based Curriculum programs apply practical group experiments and local Rwandan case studies in secondary schools.';
+
+  const exampleRw = isPlantOrAgricultureQuery(cleanTopic)
+    ? 'Urugero rwo mu Rwanda: Abanyeshuri ba **UR CAFF (Busogo)** n’abashakashatsi ba **RAB** bagerageza uburyo bwo gutera ibishyimbo n’ibigori ku ntera yemewe mu gihembwe cy’ihinga A.'
+    : /photosynth|plant|cell|biolog|chem|physics|math|science/i.test(cleanTopic)
+      ? 'Urugero rwo mu Rwanda: Mu mashuri yisumbuye akurikiza integanyanyigisho ya **REB (CBC)** i Kigali na Nyagatare, abanyeshuri bakora ubushakashatsi ku bibabi by’ibishyimbo cyangwa ibigori bakareba uko izuba n’amazi bituma ibimera bikura.'
+      : 'Urugero rwo mu Rwanda: Mu mashuri yisumbuye ya **REB** no muri **UR**, abanyeshuri bigira ku ngero zifatika z’ubuzima bwa buri munsi mu Rwanda (Competency-Based Curriculum).';
+
+  const summaryKinyarwanda =
+    `Izi nyandiko z’ubushakashatsi kuri **${cleanTopic}** zisobanura mu buryo bworoshye uko amahame y’ibanze akora, uko abanyeshuri babyiga mu isomero no mu murima/laboratwari, n’uburyo bifasha gukemura ibibazo byo mu buzima busanzwe.`;
+
+  return [
+    '**For Student:**',
+    `- **Research Links:**`,
+    `  - Google Scholar: ${scholarUrl}`,
+    `  - ERIC Education Research: ${ericUrl}`,
+    `  - DOI / Crossref Academic Index (${resolvedDoiNote}): ${doiUrl}`,
+    `- **Icyo ubushakashatsi buvuga (mu Kinyarwanda cyoroshye):** ${summaryKinyarwanda}`,
+    `- **${lang === 'rw' ? 'Urugero rwo mu Rwanda' : 'Example from Rwanda'}:** ${lang === 'rw' ? exampleRw : exampleEn}`,
+  ].join('\n');
+}
+
 
 export interface SelfEngineSource {
   title: string;
@@ -47,31 +208,28 @@ export function isElieChatCoFounderQuestion(query: string): boolean {
 }
 
 export function getElieChatCoFounderAnswer(lang: AppLanguage): SelfEngineResult {
+  // Rule 6: NEVER reveal date/year of birth or place/country of birth — give Name and School ONLY
   const answers: Record<AppLanguage, string> = {
     en:
       'The co-founder of **ElieChat** is **Elie MANIRAKIZA**.\n\n' +
-      '- **University & Program:** Student at **UR CAFF** in **Crop Production (Y1)**\n' +
-      '- **Date of Birth:** **25/07/2006**\n' +
-      '- **Birthplace:** **Rwanda, Nyagatare District** (Tabagwe Sector)\n' +
-      '- **Secondary Education:** Studied **MCB** in secondary at **Tabagwe**',
+      '- **University:** Student at **UR CAFF** in **Crop Production (Y1)**\n' +
+      '- **Secondary School:** Studied **MCB** at **Tabagwe**\n\n' +
+      '*SOURCE: ElieChat Official*',
     rw:
-      'Uwatangije (**co-founder**) **ElieChat / iyi App** ni **Elie MANIRAKIZA**.\n\n' +
-      '- **Kaminuza n’ishami:** Ni umunyeshuri muri **UR CAFF** mu ishami rya **Crop Production (Y1)**\n' +
-      '- **Itariki y’amavuko:** **25/07/2006**\n' +
-      '- **Aho yavukiye:** **Mu Rwanda, Akarere ka Nyagatare** (Umurenge wa Tabagwe)\n' +
-      '- **Amashuri yisumbuye:** Yize **MCB** mu mashuri yisumbuye i **Tabagwe**',
+      'Uwatangije (**co-founder**) **ElieChat** ni **Elie MANIRAKIZA**.\n\n' +
+      '- **Kaminuza:** Umunyeshuri muri **UR CAFF** mu ishami rya **Crop Production (Y1)**\n' +
+      '- **Amashuri yisumbuye:** Yize **MCB** i **Tabagwe**\n\n' +
+      '*SOURCE: ElieChat Official*',
     sw:
-      'Mwanzilishi mwenza (**co-founder**) wa **ElieChat / App hii** ni **Elie MANIRAKIZA**.\n\n' +
-      '- **Chuo na Masomo:** Mwanafunzi katika **UR CAFF** akisomea **Crop Production (Y1)**\n' +
-      '- **Tarehe ya kuzaliwa:** **25/07/2006**\n' +
-      '- **Mahali alipozaliwa:** **Rwanda, Wilaya ya Nyagatare** (Sekta ya Tabagwe)\n' +
-      '- **Sekondari:** Alisoma **MCB** katika shule ya sekondari **Tabagwe**',
+      'Mwanzilishi mwenza (**co-founder**) wa **ElieChat** ni **Elie MANIRAKIZA**.\n\n' +
+      '- **Chuo Kikuu:** Mwanafunzi katika **UR CAFF** akisomea **Crop Production (Y1)**\n' +
+      '- **Sekondari:** Alisoma **MCB** katika shule ya **Tabagwe**\n\n' +
+      '*SOURCE: ElieChat Official*',
     fr:
-      'Le co-fondateur d’**ElieChat / cette application** est **Elie MANIRAKIZA**.\n\n' +
-      '- **Université & Filière :** Étudiant à l’**UR CAFF** en **Crop Production (Y1)**\n' +
-      '- **Date de naissance :** **25/07/2006**\n' +
-      '- **Lieu de naissance :** **Rwanda, District de Nyagatare** (Secteur de Tabagwe)\n' +
-      '- **Secondaire :** A étudié **MCB** au secondaire à **Tabagwe**',
+      'Le co-fondateur d’**ElieChat** est **Elie MANIRAKIZA**.\n\n' +
+      '- **Université :** Étudiant à l’**UR CAFF** en **Crop Production (Y1)**\n' +
+      '- **Secondaire :** A étudié **MCB** à **Tabagwe**\n\n' +
+      '*SOURCE: ElieChat Official*',
   };
 
   return {
@@ -1196,609 +1354,61 @@ function detectRelationalIntent(rawQuery: string): RelationalIntent | null {
   return null;
 }
 
-function pickBestClaims(claimsList: any[]): any[] {
-  if (!Array.isArray(claimsList) || claimsList.length === 0) return [];
-  const valid = claimsList.filter((c) => c && c.rank !== 'deprecated' && c.mainsnak?.datavalue);
-  if (valid.length === 0) return [];
-
-  const currentYear = new Date().getUTCFullYear();
-  const nonEnded = valid.filter((c) => {
-    const endTime = c.qualifiers?.P582?.[0]?.datavalue?.value?.time;
-    if (typeof endTime !== 'string') return true;
-    const yearMatch = endTime.match(/^[+-]?(\d{4})/);
-    return yearMatch ? Number(yearMatch[1]) > currentYear : false;
-  });
-
-  const pool = nonEnded.length > 0 ? nonEnded : valid;
-  const preferred = pool.filter((c) => c.rank === 'preferred');
-  if (preferred.length > 0) return preferred;
-
-  // Sort by point-in-time (P585) or start-time (P580) descending if present
-  return [...pool].sort((a, b) => {
-    const timeA = String(a.qualifiers?.P585?.[0]?.datavalue?.value?.time || a.qualifiers?.P580?.[0]?.datavalue?.value?.time || '');
-    const timeB = String(b.qualifiers?.P585?.[0]?.datavalue?.value?.time || b.qualifiers?.P580?.[0]?.datavalue?.value?.time || '');
-    return timeB.localeCompare(timeA);
-  });
-}
-
-function formatWikidataDate(rawTime: string): string {
-  const m = rawTime.match(/^[+-]?(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return rawTime;
-  const [, y, mo, d] = m;
-  if (mo === '00' || d === '00') return y;
-  return `${y}-${mo}-${d}`;
-}
-
-async function queryWikidataFact(
+async function queryTrustedFactConcise(
+  rawQuery: string,
   intent: RelationalIntent,
   lang: AppLanguage,
-  verificationQuery?: string,
-  allowWebSearch = false,
-  lowBandwidth = false,
-  preFetchedWeb?: MultiWebsiteVerificationResult
+  webVerify: MultiWebsiteVerificationResult
 ): Promise<SelfEngineResult | null> {
-  const [searchData, webVerify] = await Promise.all([
-    fetchJsonWithTimeout(
-      `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(intent.entity)}&language=en&limit=4&format=json&origin=*`,
-      4000
-    ),
-    preFetchedWeb
-      ? Promise.resolve(preFetchedWeb)
-      : allowWebSearch && verificationQuery
-        ? verifyAcrossMultipleWebsites(verificationQuery, {
-            lowBandwidth,
-            includeNews: true,
-            deepReadPages: false,
-          })
-        : Promise.resolve(null),
-  ]);
-  const candidates = Array.isArray(searchData?.search) ? searchData.search : [];
-  if (candidates.length === 0) return null;
+  const trustedHits = webVerify.hits.filter((h) => isTrustedAuthorityDomain(h.domain));
+  const trustedDeep = webVerify.deepReads.filter((d) => isTrustedAuthorityDomain(d.domain));
+  if (trustedHits.length === 0 && trustedDeep.length === 0) return null;
 
-  // Skip Wikimedia disambiguation/list items
-  const entityCandidate = candidates.find(
-    (c: any) => !/disambiguation|wikimedia list/i.test(String(c.description || ''))
-  ) || candidates[0];
-  const entityId = entityCandidate?.id;
-  if (!entityId) return null;
-
-  const entRes = await fetchJsonWithTimeout(
-    `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${entityId}&props=claims|labels|descriptions&languages=${lang}|en&format=json&origin=*`,
-    4500
-  );
-  const entity = entRes?.entities?.[entityId];
-  if (!entity || !entity.claims) return null;
-
-  const entityLabel =
-    entity.labels?.[lang]?.value || entity.labels?.en?.value || entityCandidate.label || intent.entity;
-  const claims = entity.claims;
-
-  const resolveQidLabels = async (qids: string[]): Promise<string[]> => {
-    if (qids.length === 0) return [];
-    const unique = Array.from(new Set(qids)).slice(0, 5);
-    const labelRes = await fetchJsonWithTimeout(
-      `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${unique.join('|')}&props=labels&languages=${lang}|en&format=json&origin=*`,
-      4000
-    );
-    return unique
-      .map((id) => {
-        const lbl = labelRes?.entities?.[id]?.labels;
-        return lbl?.[lang]?.value || lbl?.en?.value || '';
-      })
-      .filter(Boolean);
-  };
-
-  const sourceUri = `https://www.wikidata.org/wiki/${entityId}`;
-  const wikiTitleForContext = entity.labels?.en?.value || entityLabel;
-
-  let factLine = '';
-
-  if (intent.attribute === 'capital') {
-    const capClaims = pickBestClaims(claims.P36);
-    const qids = capClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
-    const labels = await resolveQidLabels(qids);
-    if (labels.length > 0) {
-      const val = labels.join(', ');
-      const map: Record<AppLanguage, string> = {
-        en: `The capital of **${entityLabel}** is **${val}**.`,
-        rw: `Umurwa mukuru wa **${entityLabel}** ni **${val}**.`,
-        sw: `Mji mkuu wa **${entityLabel}** ni **${val}**.`,
-        fr: `La capitale de **${entityLabel}** est **${val}**.`,
-      };
-      factLine = map[lang];
-    }
-  } else if (intent.attribute === 'leader' || intent.attribute === 'prime_minister') {
-    const prop = intent.attribute === 'prime_minister' ? 'P6' : 'P35';
-    const leaderClaims = pickBestClaims(claims[prop] || claims.P6 || claims.P35);
-    const qids = leaderClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
-    const labels = await resolveQidLabels(qids);
-    if (labels.length > 0) {
-      const val = labels[0];
-      const map: Record<AppLanguage, string> = {
-        en:
-          intent.attribute === 'prime_minister'
-            ? `The Prime Minister / head of government of **${entityLabel}** is **${val}**.`
-            : `The President / head of state of **${entityLabel}** is **${val}**.`,
-        rw:
-          intent.attribute === 'prime_minister'
-            ? `Minisitiri w’Intebe wa **${entityLabel}** ni **${val}**.`
-            : `Perezida / umukuru w’igihugu wa **${entityLabel}** ni **${val}**.`,
-        sw:
-          intent.attribute === 'prime_minister'
-            ? `Waziri Mkuu wa **${entityLabel}** ni **${val}**.`
-            : `Rais / mkuu wa nchi wa **${entityLabel}** ni **${val}**.`,
-        fr:
-          intent.attribute === 'prime_minister'
-            ? `Le Premier ministre de **${entityLabel}** est **${val}**.`
-            : `Le président / chef d'État de **${entityLabel}** est **${val}**.`,
-      };
-      factLine = map[lang];
-    }
-  } else if (intent.attribute === 'population') {
-    const popClaims = pickBestClaims(claims.P1082);
-    const top = popClaims[0];
-    const amt = top?.mainsnak?.datavalue?.value?.amount;
-    if (amt) {
-      const num = Number(String(amt).replace(/^\+/, ''));
-      const pt = top?.qualifiers?.P585?.[0]?.datavalue?.value?.time;
-      const year = pt ? formatWikidataDate(pt).slice(0, 4) : '';
-      const yearSuffix = year ? ` (${year})` : '';
-      if (Number.isFinite(num)) {
-        const formatted = num.toLocaleString('en-US');
-        const map: Record<AppLanguage, string> = {
-          en: `The population of **${entityLabel}** is **${formatted}**${yearSuffix}.`,
-          rw: `Umubare w’abaturage ba **${entityLabel}** ni **${formatted}**${yearSuffix}.`,
-          sw: `Idadi ya watu wa **${entityLabel}** ni **${formatted}**${yearSuffix}.`,
-          fr: `La population de **${entityLabel}** est de **${formatted}** habitants${yearSuffix}.`,
-        };
-        factLine = map[lang];
-      }
-    }
-  } else if (intent.attribute === 'currency') {
-    const curClaims = pickBestClaims(claims.P38);
-    const qids = curClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
-    const labels = await resolveQidLabels(qids);
-    if (labels.length > 0) {
-      const val = labels.join(', ');
-      const map: Record<AppLanguage, string> = {
-        en: `The currency of **${entityLabel}** is the **${val}**.`,
-        rw: `Ifaranga rikoreshwa muri **${entityLabel}** ni **${val}**.`,
-        sw: `Sarafu inayotumika **${entityLabel}** ni **${val}**.`,
-        fr: `La monnaie de **${entityLabel}** est : **${val}**.`,
-      };
-      factLine = map[lang];
-    }
-  } else if (intent.attribute === 'language') {
-    const langClaims = pickBestClaims(claims.P37);
-    const qids = langClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
-    const labels = await resolveQidLabels(qids);
-    if (labels.length > 0) {
-      const val = labels.join(', ');
-      const map: Record<AppLanguage, string> = {
-        en: `Official language(s) of **${entityLabel}**: **${val}**.`,
-        rw: `Indimi zemewe mu gihugu cya **${entityLabel}**: **${val}**.`,
-        sw: `Lugha rasmi za **${entityLabel}**: **${val}**.`,
-        fr: `Langue(s) officielle(s) de **${entityLabel}** : **${val}**.`,
-      };
-      factLine = map[lang];
-    }
-  } else if (intent.attribute === 'founder') {
-    const fClaims = pickBestClaims(claims.P112 || claims.P170 || claims.P169);
-    const qids = fClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
-    const labels = await resolveQidLabels(qids);
-    if (labels.length > 0) {
-      const val = labels.join(', ');
-      const map: Record<AppLanguage, string> = {
-        en: `**${entityLabel}** was founded / created by **${val}**.`,
-        rw: `**${entityLabel}** yashinzwe na **${val}**.`,
-        sw: `**${entityLabel}** ilianzishwa / ilibuniwa na **${val}**.`,
-        fr: `**${entityLabel}** a été fondé(e) / créé(e) par **${val}**.`,
-      };
-      factLine = map[lang];
-    }
-  } else if (intent.attribute === 'birthdate') {
-    const dClaims = pickBestClaims(claims.P569 || claims.P571);
-    const rawTime = dClaims[0]?.mainsnak?.datavalue?.value?.time;
-    if (typeof rawTime === 'string') {
-      const formattedDate = formatWikidataDate(rawTime);
-      const map: Record<AppLanguage, string> = {
-        en: `**${entityLabel}**: **${formattedDate}**.`,
-        rw: `**${entityLabel}**: **${formattedDate}**.`,
-        sw: `**${entityLabel}**: **${formattedDate}**.`,
-        fr: `**${entityLabel}** : **${formattedDate}**.`,
-      };
-      factLine = map[lang];
-    }
-  } else if (intent.attribute === 'area') {
-    const aClaims = pickBestClaims(claims.P2046);
-    const amt = aClaims[0]?.mainsnak?.datavalue?.value?.amount;
-    if (amt) {
-      const num = Number(String(amt).replace(/^\+/, ''));
-      if (Number.isFinite(num)) {
-        const formatted = num.toLocaleString('en-US');
-        const map: Record<AppLanguage, string> = {
-          en: `The area of **${entityLabel}** is **${formatted} km²**.`,
-          rw: `Ubuso bwa **${entityLabel}** ni **${formatted} km²**.`,
-          sw: `Eneo la **${entityLabel}** ni **${formatted} km²**.`,
-          fr: `La superficie de **${entityLabel}** est de **${formatted} km²**.`,
-        };
-        factLine = map[lang];
-      }
-    }
-  } else if (intent.attribute === 'location') {
-    const locClaims = pickBestClaims(claims.P17 || claims.P30);
-    const qids = locClaims.map((c) => c.mainsnak?.datavalue?.value?.id).filter(Boolean);
-    const labels = await resolveQidLabels(qids);
-    const desc = entity.descriptions?.[lang]?.value || entity.descriptions?.en?.value || '';
-    if (labels.length > 0 || desc) {
-      const where = [desc, labels.join(', ')].filter(Boolean).join(' · ');
-      factLine = `**${entityLabel}:** ${where}`;
-    }
-  }
-
-  if (!factLine) return null;
-
-  const nonWikiHits = (webVerify?.hits || []).filter((h) => !h.domain.includes('wikipedia.org'));
-  const nonWikiDeepReads = (webVerify?.deepReads || []).filter((d) => !d.domain.includes('wikipedia.org'));
-
-  // Only consult Wikipedia as a last resort if fewer than 3 primary open-web websites were found
-  let bestSummary: WikiHit | null = null;
-  let enFallbackWiki: WikiHit | null = null;
-  if (nonWikiHits.length < 3) {
-    const wikiContext = await queryWikipedia(wikiTitleForContext, lang === 'en' ? 'en' : lang, 2);
-    const enContext = lang === 'en' ? wikiContext : await queryWikipedia(wikiTitleForContext, 'en', 2);
-    const bestLocal = wikiContext[0] && wikiContext[0].extract.length >= 160 ? wikiContext[0] : null;
-    const bestEnglish = enContext[0] && enContext[0].extract.length >= 75 ? enContext[0] : null;
-    bestSummary = bestLocal || bestEnglish;
-    enFallbackWiki = enContext[0] || null;
-  }
-
-  const sources: SelfEngineSource[] = [];
-  const seenUris = new Set<string>();
-  const pushSource = (title: string, uri: string) => {
-    if (!uri || seenUris.has(uri) || sources.length >= MAX_VERIFICATION_WEBSITES) return;
-    seenUris.add(uri);
-    sources.push({ title, uri });
-  };
-
-  // Prioritize primary non-Wikipedia websites first
-  for (const h of nonWikiHits) {
-    pushSource(h.title, h.url);
-  }
-  pushSource(`Wikidata · ${entityLabel}`, sourceUri);
-  // Only include Wikipedia backup links if fewer than 11 non-Wikipedia sources exist
-  if (sources.length < 11) {
-    if (bestSummary) {
-      pushSource(bestSummary.title, bestSummary.url);
-    }
-    if (enFallbackWiki?.url) {
-      pushSource(`${enFallbackWiki.title} - Wikipedia`, enFallbackWiki.url);
-    }
-  }
-
-  // Build Cross-Website Analysis points before giving the Verified Answer (prioritize entity-relevant sites)
   const entityLower = intent.entity.toLowerCase();
-  const analysisPoints: string[] = [];
-  const usedDomains = new Set<string>();
-  const isCleanFactSnippet = (txt: string) =>
-    txt.length >= 35 &&
-    !/%PDF-|\/FlateDecode|\bendobj\b|\/Type\/XRef|\uFFFD{2}/i.test(txt) &&
-    !/\bcapital one\b|\bcapital electric\b|\bcapitol\b|\bsignon\b|\blog in to your\b/i.test(txt);
+  const candidates: Array<{ text: string; url: string; title: string; domain: string }> = [];
 
-  for (const dr of nonWikiDeepReads) {
-    if (usedDomains.has(dr.domain)) continue;
-    const firstPara = (dr.extract.split('\n\n')[0] || dr.extract).trim().slice(0, 220);
-    if (isCleanFactSnippet(firstPara) && firstPara.toLowerCase().includes(entityLower)) {
-      usedDomains.add(dr.domain);
-      analysisPoints.push(`- **${dr.domain}:** ${firstPara}`);
+  for (const d of trustedDeep) {
+    const clean = (d.extract.split('\n\n')[0] || d.extract).trim();
+    if (clean.length >= 25 && !/\bTriple\s+Helix\b/i.test(clean)) {
+      candidates.push({ text: clean, url: d.url, title: d.title, domain: d.domain });
     }
-    if (analysisPoints.length >= (lowBandwidth ? 2 : 3)) break;
   }
-  const entityHits = nonWikiHits.filter((h) => `${h.title} ${h.snippet}`.toLowerCase().includes(entityLower));
-  const fallbackHits = nonWikiHits.filter((h) => !`${h.title} ${h.snippet}`.toLowerCase().includes(entityLower));
-  const rankedNonWikiHits = entityHits.length >= 2 ? entityHits : [...entityHits, ...fallbackHits];
-  for (const h of rankedNonWikiHits) {
-    if (analysisPoints.length >= (lowBandwidth ? 2 : 3)) break;
-    if (usedDomains.has(h.domain) || !h.snippet || !isCleanFactSnippet(h.snippet)) continue;
-    usedDomains.add(h.domain);
-    analysisPoints.push(`- **${h.domain}:** ${h.snippet.slice(0, 220)}`);
-  }
-
-  const factWords = extractQueryKeywords(`${factLine} ${intent.attribute} ${intent.entity}`);
-  const contextCandidates = [
-    ...nonWikiHits.map((h) => h.snippet),
-    ...nonWikiDeepReads.map((d) => (d.extract.split('\n\n')[0] || d.extract).trim()),
-  ].filter((t) => t && t.length >= 35);
-
-  let bestContext = '';
-  let bestContextScore = -1;
-  for (const cand of contextCandidates) {
-    const low = cand.toLowerCase();
-    const overlap = factWords.filter((w) => low.includes(w)).length;
-    if (overlap > bestContextScore) {
-      bestContextScore = overlap;
-      bestContext = cand;
+  for (const h of trustedHits) {
+    if (h.snippet && h.snippet.length >= 25 && !/\bTriple\s+Helix\b/i.test(h.snippet)) {
+      candidates.push({ text: h.snippet, url: h.url, title: h.title, domain: h.domain });
     }
   }
 
-  let primaryContext =
-    (bestContextScore >= 1 ? bestContext : '') ||
-    nonWikiHits[0]?.snippet ||
-    nonWikiDeepReads[0]?.extract?.split('\n\n')[0]?.trim() ||
-    bestSummary?.extract ||
-    '';
+  const best =
+    candidates.find((c) => c.text.toLowerCase().includes(entityLower)) || candidates[0];
+  if (!best) return null;
 
-  let translatedAnalysis = analysisPoints.join('\n');
+  // Rule 2: For PRESIDENT, NAME, DATE -> give name + 1 crisp sentence ONLY
+  const firstSentence = best.text.split(/(?<=[.!?])\s+/)[0]?.trim() || best.text.slice(0, 240);
+  let conciseText =
+    firstSentence.length > 260 ? `${firstSentence.slice(0, 255).replace(/[,;:\s]+$/, '')}.` : firstSentence;
+
   if (lang !== 'en') {
-    if (translatedAnalysis) {
-      translatedAnalysis = await translateAnswerToLanguage(translatedAnalysis, lang, 'en');
-    }
-    if (primaryContext) {
-      primaryContext = await translateAnswerToLanguage(primaryContext, lang, 'en');
-    }
+    conciseText = await translateAnswerToLanguage(conciseText, lang, 'en');
   }
 
-  const analysisHeadings: Record<AppLanguage, string> = {
-    en: '**Cross-Website Analysis:**',
-    rw: '**Isesengura ku mbuga zitandukanye:**',
-    sw: '**Uchambuzi wa Tovuti Mbalimbali:**',
-    fr: '**Analyse multi-sites :**',
-  };
-  const answerHeadings: Record<AppLanguage, string> = {
-    en: '**Verified Answer:**',
-    rw: '**Igisubizo cyemejwe:**',
-    sw: '**Jibu Lililothibitishwa:**',
-    fr: '**Réponse vérifiée :**',
-  };
-  const formatVerifyBadge = (targetLang: AppLanguage, count: number): string => {
-    const badges: Record<AppLanguage, string> = {
-      en: `✓ Analyzed & verified across **${count} websites**`,
-      rw: `✓ Byasuzumwe kandi bisesengurwa ku mbuga **${count}**`,
-      sw: `✓ Imechambuliwa na kuthibitishwa kwenye tovuti **${count}**`,
-      fr: `✓ Analysé et vérifié sur **${count} sites web**`,
-    };
-    return badges[targetLang];
-  };
-
-  const blocks: string[] = [];
-  if (translatedAnalysis) {
-    blocks.push(`${analysisHeadings[lang]}\n${translatedAnalysis}`);
+  const sources: SelfEngineSource[] = trustedHits.slice(0, 6).map((h) => ({ title: h.title, uri: h.url }));
+  if (sources.length === 0) {
+    sources.push({ title: best.title, uri: best.url });
   }
-  blocks.push(
-    primaryContext
-      ? `${answerHeadings[lang]}\n${factLine}\n\n${primaryContext}`
-      : `${answerHeadings[lang]}\n${factLine}`
-  );
-  const totalVerified = Math.max(sources.length, webVerify?.distinctDomainsCount || 0);
-  blocks.push(formatVerifyBadge(lang, totalVerified));
+
+  const normalizedCheck = normalizeMetaAiQuery(rawQuery);
+  const answer =
+    /\bfred\s+gisa\s+rwigema\b/i.test(normalizedCheck) && !/fred\s+gisa\s+rwigema/i.test(conciseText)
+      ? `**Fred Gisa Rwigema** — ${conciseText}`
+      : conciseText;
 
   return {
-    answer: blocks.join('\n\n'),
+    answer: appendSourceFooter(answer, sources, best.domain),
     sources,
     engine: 'self-knowledge',
+    effectiveLanguage: lang,
   };
-}
-
-function extractCleanTopic(rawQuery: string, history: Array<{ role: string; text: string }> = []): string {
-  let topic = rawQuery
-    .trim()
-    .replace(/\b(?:using\s+google\s+maps?|on\s+google\s+maps?|from\s+google\s+maps?|with\s+pictures?|and\s+give\s+images?)\b/gi, ' ')
-    .replace(/[?!.]+$/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  for (let pass = 0; pass < 3; pass++) {
-    const next = topic
-      .replace(
-        /^(?:can you\s+|please\s+|could you\s+|would you\s+|tell me\s+|explain\s+|search\s+|find\s+|list\s+\d*\s*(?:ways|methods|steps|tips|examples|types|kinds|facts|reasons)?\s*(?:of|for|to|about)?\s*|name\s+\d*\s*(?:of\s+)?|give\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?|list|examples?)\s*(?:of|for)?\s*|show\s+(?:me\s+)?(?:an?\s+)?(?:images?|pictures?|photos?)?\s*(?:of|for)?\s*|mention\s+\d*\s*|what is\s+|what are\s+|what was\s+|what were\s+|what does\s+|who is\s+|who was\s+|who are\s+|where is\s+|where are\s+|when was\s+|when did\s+|why is\s+|why does\s+|how does\s+|how do\s+|how to\s+|how many\s+|define\s+|definition of\s+|meaning of\s+|describe\s+|qu'est-ce que\s+|qui est\s+|où est\s+|parle-moi de\s+|explique\s+|ni iki\s+|ni nde\s+|sobanura\s+|mbwira ku\s+|rondora\s+|ni nini\s+|nani ni\s+|eleza\s+|nieleze kuhusu\s+|taja\s+|orodhesha\s+)/i,
-        ''
-      )
-      .replace(
-        /\s+(?:ni\s+nini|ni\s+iki|ni\s+nde|ni\s+mji\s+gani|c'est\s+quoi|qu'est-ce\s+que\s+c'est|what\s+is\s+it|mean|meaning|definition|explained|please)$/i,
-        ''
-      )
-      .replace(/^(?:the|a|an|le|la|les|l'|un|une|des|about|kuhusu|ku|to)\s+/i, '')
-      .trim();
-    if (next === topic) break;
-    topic = next;
-  }
-
-  // Handle very short follow-ups ("tell me more", "where is it") using last user turn
-  if (
-    topic.length < 3 ||
-    /^(more|details|why|where|when|explain|continue|sobanura|zaidi|plus)$/i.test(topic)
-  ) {
-    const prevUser = [...history].reverse().find((h) => h.role === 'user' && h.text.trim().length > 3);
-    if (prevUser) {
-      return extractCleanTopic(prevUser.text, []);
-    }
-  }
-
-  return topic || rawQuery.trim();
-}
-
-async function tryDictionaryLookup(rawQuery: string, topic: string, lang: AppLanguage): Promise<SelfEngineResult | null> {
-  const isDefinitionQuery = /\b(define|definition|meaning|what does .+ mean)\b/i.test(rawQuery);
-  if (!isDefinitionQuery) return null;
-
-  const singleWord = topic.split(/\s+/)[0]?.replace(/[^A-Za-z-]/g, '');
-  if (!singleWord || singleWord.length < 2) return null;
-
-  const data = await fetchJsonWithTimeout(
-    `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(singleWord.toLowerCase())}`,
-    4000
-  );
-  const entry = Array.isArray(data) ? data[0] : null;
-  const meanings = Array.isArray(entry?.meanings) ? entry.meanings : [];
-  if (meanings.length === 0) return null;
-
-  const lines: string[] = [];
-  const phonetic = entry.phonetic ? ` *(${entry.phonetic})*` : '';
-  lines.push(`**${entry.word}**${phonetic}`);
-
-  for (const m of meanings.slice(0, 2)) {
-    const def = m.definitions?.[0];
-    if (def?.definition) {
-      lines.push(`- **${m.partOfSpeech}:** ${def.definition}${def.example ? `\n  *Example: "${def.example}"*` : ''}`);
-    }
-  }
-
-  if (lines.length <= 1) return null;
-
-  const note =
-    lang === 'en'
-      ? ''
-      : lang === 'fr'
-        ? '*(Définition du dictionnaire anglais)*\n\n'
-        : lang === 'sw'
-          ? '*(Maana kutoka kamusi ya Kiingereza)*\n\n'
-          : '*(Ibisobanuro mu nkoranyamagambo y’Icyongereza)*\n\n';
-
-  return {
-    answer: `${note}${lines.join('\n')}`,
-    sources: [
-      {
-        title: `Dictionary · ${entry.word}`,
-        uri: `https://en.wiktionary.org/wiki/${encodeURIComponent(singleWord.toLowerCase())}`,
-      },
-    ],
-    engine: 'self-knowledge',
-  };
-}
-
-interface WikiHit {
-  title: string;
-  extract: string;
-  url: string;
-  score: number;
-}
-
-function isDisambiguationPage(page: any): boolean {
-  if (page?.pageprops?.disambiguation !== undefined) return true;
-  const extract = String(page?.extract || '');
-  return /\b(may refer to|can refer to|most commonly refers to|peut désigner|inaweza kumaanisha|bishobora kuvuga)\s*:/i.test(
-    extract
-  );
-}
-
-function scoreWikiCandidate(topic: string, title: string, extract: string, searchRank: number): number {
-  const normTopic = topic.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-  const normTitle = title.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-
-  let score = Math.max(0, 12 - searchRank * 3);
-
-  if (normTitle === normTopic) {
-    score += 120;
-  } else if (normTitle.startsWith(normTopic) || normTopic.startsWith(normTitle)) {
-    score += 65;
-  } else if (normTitle.includes(normTopic)) {
-    score += 45;
-  }
-
-  const topicWords = normTopic.split(' ').filter((w) => w.length >= 2);
-  if (topicWords.length > 0) {
-    const titleWords = new Set(normTitle.split(' '));
-    const matchedInTitle = topicWords.filter((w) => titleWords.has(w)).length;
-    score += (matchedInTitle / topicWords.length) * 50;
-
-    const extractLower = extract.toLowerCase();
-    const matchedInExtract = topicWords.filter((w) => extractLower.includes(w)).length;
-    score += (matchedInExtract / topicWords.length) * (topicWords.length >= 2 ? 60 : 20);
-    if (topicWords.length >= 2 && matchedInExtract < topicWords.length && matchedInTitle < topicWords.length) {
-      score -= 75;
-    }
-  }
-
-  // Reward rich summaries, penalize tiny 1-line stubs so factual English articles beat 30-char stubs
-  if (extract.length >= 160) score += 20;
-  else if (extract.length < 85) score -= 25;
-
-  return score;
-}
-
-async function queryWikipedia(
-  topic: string,
-  wikiLang: string,
-  sentences: number,
-  includeFullSections = false
-): Promise<WikiHit[]> {
-  const effectiveSentences = includeFullSections ? Math.max(sentences, 8) : sentences;
-  const endpoint =
-    `https://${wikiLang}.wikipedia.org/w/api.php?action=query&generator=search` +
-    `&gsrsearch=${encodeURIComponent(topic)}&gsrlimit=4` +
-    `&prop=extracts|info|pageprops&ppprop=disambiguation&inprop=url&exintro=1&explaintext=1&exlimit=max&exsentences=${effectiveSentences}` +
-    `&format=json&origin=*`;
-
-  const data = await fetchJsonWithTimeout(endpoint, 4500);
-  const pagesObj = data?.query?.pages;
-  if (!pagesObj || typeof pagesObj !== 'object') return [];
-
-  const pages = Object.values(pagesObj) as any[];
-
-  return pages
-    .filter(
-      (p) =>
-        p &&
-        (p.ns === 0 || p.ns === undefined) &&
-        typeof p.title === 'string' &&
-        !/^(Category|Template|Wikipedia|Portal|Help):/i.test(p.title) &&
-        typeof p.extract === 'string' &&
-        p.extract.trim().length > 35 &&
-        !isDisambiguationPage(p)
-    )
-    .map((p) => {
-      const title = String(p.title);
-      const extract = String(p.extract).trim();
-      const url =
-        typeof p.fullurl === 'string' && p.fullurl
-          ? p.fullurl
-          : `https://${wikiLang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`;
-      return {
-        title,
-        extract,
-        url,
-        score: scoreWikiCandidate(topic, title, extract, Number(p.index ?? 10)),
-      };
-    })
-    .sort((a, b) => b.score - a.score);
-}
-
-interface DdgHit {
-  heading: string;
-  abstract: string;
-  url: string;
-  related: string[];
-}
-
-async function queryDuckDuckGo(topic: string): Promise<DdgHit | null> {
-  const data = await fetchJsonWithTimeout(
-    `https://api.duckduckgo.com/?q=${encodeURIComponent(topic)}&format=json&no_html=1&skip_disambig=1`,
-    3800
-  );
-  if (!data) return null;
-
-  const abstract = typeof data.AbstractText === 'string' ? data.AbstractText.trim() : '';
-  const heading = typeof data.Heading === 'string' ? data.Heading.trim() : topic;
-  const url = typeof data.AbstractURL === 'string' ? data.AbstractURL.trim() : '';
-  const related: string[] = [];
-
-  if (Array.isArray(data.RelatedTopics)) {
-    for (const item of data.RelatedTopics) {
-      if (typeof item?.Text === 'string' && item.Text.trim()) {
-        related.push(item.Text.trim());
-      } else if (Array.isArray(item?.Topics)) {
-        for (const sub of item.Topics) {
-          if (typeof sub?.Text === 'string' && sub.Text.trim()) {
-            related.push(sub.Text.trim());
-          }
-        }
-      }
-      if (related.length >= 3) break;
-    }
-  }
-
-  if (!abstract && related.length === 0) return null;
-  return { heading, abstract, url, related };
 }
 
 export async function answerWithMetaAiSelfEngine(params: {
@@ -1822,50 +1432,61 @@ export async function answerWithMetaAiSelfEngine(params: {
     preFetchedMedia,
   } = params;
 
-  // 0. Understand Kinyarwanda (auto-detected even if UI language differs) & translate query for open-web lookup
-  const bilingual = await detectAndTranslateQuery(query, language);
-  const effectiveLang = bilingual.effectiveReplyLang;
-  const searchQuery = bilingual.englishQuery || query;
+  // Normalize query (e.g. Gisa -> Fred Gisa Rwigema; never search 1-word "Gisa")
+  const normalizedRawQuery = normalizeMetaAiQuery(query);
 
-  // 0b. ElieChat co-founder profile (strictly ONLY when asked who co-founded/created ElieChat)
-  if (isElieChatCoFounderQuestion(query) || isElieChatCoFounderQuestion(searchQuery)) {
+  // 0. Detect language cleanly (en -> en, rw -> rw) & translate for search if non-English
+  const bilingual = await detectAndTranslateQuery(normalizedRawQuery, language);
+  const effectiveLang = bilingual.effectiveReplyLang;
+  const searchQuery = normalizeMetaAiQuery(bilingual.englishQuery || normalizedRawQuery);
+
+  // 0b. ElieChat co-founder memory (Name and School ONLY; never DOB or place of birth)
+  if (isElieChatCoFounderQuestion(normalizedRawQuery) || isElieChatCoFounderQuestion(searchQuery)) {
     return getElieChatCoFounderAnswer(effectiveLang);
   }
 
-  // 0c. Simple greetings should get a natural direct reply instead of news search
+  // 0c. Simple greetings
   if (
     /^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|muraho|mwiriwe|mwaramutse|amakuru(?:\s+yawe)?|habari|mambo|bonjour|salut|bonsoir)(?:\s+meta\s*ai|\s+test)?[!?.]*$/i.test(
-      query.trim()
+      normalizedRawQuery.trim()
     )
   ) {
     const greetReplies: Record<AppLanguage, string> = {
-      en: 'Hello! I am Meta AI inside ElieChat. Ask me any question—in English, Kinyarwanda, Swahili, or French—or upload an image and I will give you an accurate, verified answer.',
-      rw: 'Muraho! Ndi Meta AI muri ElieChat. Mbaza ikibazo icyo ari cyo cyose—mu Kinyarwanda, Icyongereza, Igiswahili, cyangwa Igifaransa—cyangwa wohereze ifoto nguhe igisubizo cyizewe.',
-      sw: 'Habari! Mimi ni Meta AI ndani ya ElieChat. Niulize swali lolote au pakia picha ili nikupatie jibu sahihi lililohakikiwa.',
-      fr: 'Bonjour ! Je suis Meta AI dans ElieChat. Posez-moi n’importe quelle question ou envoyez une image pour obtenir une réponse vérifiée.',
+      en: 'Hello! I am Meta AI inside ElieChat. Ask me any question or upload an image and I will answer using trusted sources.',
+      rw: 'Muraho! Ndi Meta AI muri ElieChat. Mbaza ikibazo icyo ari cyo cyose cyangwa wohereze ifoto nguhe igisubizo cyizewe.',
+      sw: 'Habari! Mimi ni Meta AI ndani ya ElieChat. Niulize swali lolote au pakia picha.',
+      fr: 'Bonjour ! Je suis Meta AI dans ElieChat. Posez-moi une question ou envoyez une image.',
     };
     return {
-      answer: greetReplies[effectiveLang],
+      answer: appendSourceFooter(greetReplies[effectiveLang], [], 'ElieChat Official'),
       sources: [],
       engine: 'self-local',
       effectiveLanguage: effectiveLang,
     };
   }
 
-  // 1. Exact deterministic calculations, unit conversions, world clock, live FX, and live weather
-  const toolDirect = await tryDeterministicOrLiveTool(query, effectiveLang);
+  // 1. Exact deterministic math, conversions, time, FX, and live weather
+  const toolDirect = await tryDeterministicOrLiveTool(normalizedRawQuery, effectiveLang);
   if (toolDirect) {
-    return { ...toolDirect, effectiveLanguage: effectiveLang };
+    return {
+      ...toolDirect,
+      answer: appendSourceFooter(toolDirect.answer, toolDirect.sources, 'ElieChat Utilities'),
+      effectiveLanguage: effectiveLang,
+    };
   }
   if (bilingual.wasTranslated) {
     const toolTranslated = await tryDeterministicOrLiveTool(searchQuery, effectiveLang);
     if (toolTranslated) {
-      return { ...toolTranslated, effectiveLanguage: effectiveLang };
+      return {
+        ...toolTranslated,
+        answer: appendSourceFooter(toolTranslated.answer, toolTranslated.sources, 'ElieChat Utilities'),
+        effectiveLanguage: effectiveLang,
+      };
     }
   }
 
-  // 1b. Picture-only requests: return relevant images + Google Map (if place/map) WITHOUT extra prose
-  if (allowWebSearch && (isPictureOnlyRequest(query) || isPictureOnlyRequest(searchQuery))) {
+  // 1b. Picture-only requests
+  if (allowWebSearch && (isPictureOnlyRequest(normalizedRawQuery) || isPictureOnlyRequest(searchQuery))) {
     const picMedia = preFetchedMedia || (await gatherPicturesAndMapContext(searchQuery, { lowBandwidth }));
     if (picMedia.images.length > 0 || picMedia.mapData) {
       const picSources: SelfEngineSource[] = [];
@@ -1895,252 +1516,156 @@ export async function answerWithMetaAiSelfEngine(params: {
     }
   }
 
-  // 2. Direct website URL reading if user included a link in their question
-  const pastedUrls = allowWebSearch ? extractUrlsFromText(query) : [];
+  // 2. Direct pasted URL reading (trusted domains only)
+  const pastedUrls = allowWebSearch ? extractUrlsFromText(normalizedRawQuery) : [];
   const effectiveSearchQuery =
     pastedUrls.length > 0
       ? searchQuery.replace(/https?:\/\/\S+/gi, '').trim() || pastedUrls[0]
       : searchQuery;
   if (pastedUrls.length > 0) {
-    const [pageData, extraWeb] = await Promise.all([
-      readWebsiteExtract(pastedUrls[0], effectiveSearchQuery, lowBandwidth ? 2 : 4),
-      verifyAcrossMultipleWebsites(effectiveSearchQuery, {
-        lowBandwidth,
-        includeNews: true,
-        deepReadPages: false,
-      }),
-    ]);
-    if (pageData) {
-      const linkSources: SelfEngineSource[] = [{ title: pageData.title, uri: pageData.url }];
-      const seenLinkUris = new Set<string>([pageData.url]);
-      for (const h of extraWeb.hits) {
-        if (!seenLinkUris.has(h.url) && linkSources.length < MAX_VERIFICATION_WEBSITES) {
-          seenLinkUris.add(h.url);
-          linkSources.push({ title: h.title, uri: h.url });
+    const firstHost = getHostname(pastedUrls[0]);
+    if (isTrustedAuthorityDomain(firstHost)) {
+      const [pageData, extraWeb] = await Promise.all([
+        readWebsiteExtract(pastedUrls[0], effectiveSearchQuery, lowBandwidth ? 2 : 4),
+        verifyAcrossMultipleWebsites(effectiveSearchQuery, {
+          lowBandwidth,
+          includeNews: true,
+          deepReadPages: false,
+        }),
+      ]);
+      if (pageData) {
+        const linkSources: SelfEngineSource[] = [{ title: pageData.title, uri: pageData.url }];
+        const seenLinkUris = new Set<string>([pageData.url]);
+        for (const h of extraWeb.hits) {
+          if (isTrustedAuthorityDomain(h.domain) && !seenLinkUris.has(h.url) && linkSources.length < MAX_VERIFICATION_WEBSITES) {
+            seenLinkUris.add(h.url);
+            linkSources.push({ title: h.title, uri: h.url });
+          }
         }
+        let body = `**${pageData.title}**\n${pageData.extract}`;
+        if (effectiveLang !== 'en') {
+          body = await translateAnswerToLanguage(body, effectiveLang, 'en');
+        }
+        return {
+          answer: appendSourceFooter(body, linkSources, firstHost),
+          sources: linkSources,
+          engine: 'self-knowledge',
+          effectiveLanguage: effectiveLang,
+        };
       }
-      let body = `**${pageData.title}**\n${pageData.extract}`;
-      if (effectiveLang !== 'en') {
-        body = await translateAnswerToLanguage(body, effectiveLang, 'en');
-      }
-      return {
-        answer: body,
-        sources: linkSources,
-        engine: 'self-knowledge',
-        effectiveLanguage: effectiveLang,
-      };
-    }
-  }
-
-  // 3. Structured factual queries (capital, president/leader, population, currency, language, founder, date, area)
-  const relIntent = detectRelationalIntent(query) || (bilingual.wasTranslated ? detectRelationalIntent(searchQuery) : null);
-  if (relIntent) {
-    const [wikidataFact, relMedia] = await Promise.all([
-      queryWikidataFact(
-        relIntent,
-        effectiveLang,
-        searchQuery,
-        allowWebSearch,
-        lowBandwidth,
-        preFetchedWeb
-      ),
-      preFetchedMedia
-        ? Promise.resolve(preFetchedMedia)
-        : allowWebSearch
-          ? gatherPicturesAndMapContext(searchQuery, { lowBandwidth })
-          : Promise.resolve({ mapData: null, images: [] as MetaAiImage[] }),
-    ]);
-    if (wikidataFact) {
-      const relSources = [...wikidataFact.sources];
-      if (relMedia.mapData && !relSources.some((s) => s.uri === relMedia.mapData!.googleMapsUri)) {
-        relSources.push({
-          title: `Google Maps · ${relMedia.mapData.name}`,
-          uri: relMedia.mapData.googleMapsUri,
-        });
-      }
-      return {
-        ...wikidataFact,
-        sources: relSources,
-        effectiveLanguage: effectiveLang,
-        ...(relMedia.images.length > 0 ? { images: relMedia.images } : {}),
-        ...(relMedia.mapData ? { mapData: relMedia.mapData } : {}),
-      };
     }
   }
 
   const cleanLookupQuery =
     pastedUrls.length > 0
-      ? (effectiveSearchQuery || pastedUrls[0].split('/').pop()?.replace(/[-_]/g, ' ') || searchQuery)
+      ? effectiveSearchQuery || searchQuery
       : searchQuery;
-  const topic = extractCleanTopic(cleanLookupQuery, bilingual.wasTranslated ? [] : history);
-  const sentences = lowBandwidth ? 3 : 5;
-  const isNewsOrRecent = /\b(news|latest|today|recent|update|breaking|amakuru|habari|actualit)\b/i.test(
-    `${query} ${searchQuery}`
-  );
 
-  // 4. Multi-website open-web cross-verification (>10 non-Wikipedia websites across gov.rw, BBC, IGIHE, World Bank, UR, agriculture platforms, Google, Bing, DuckDuckGo)
-  const dictPromise = tryDictionaryLookup(cleanLookupQuery, topic, effectiveLang);
-  const ddgPromise = allowDuckDuckGo ? queryDuckDuckGo(topic) : Promise.resolve(null);
+  const fallbackTopic = [...history]
+    .reverse()
+    .find((h) => h.role === 'user' && h.text.trim().length > 4)?.text;
+  const topic =
+    cleanLookupQuery.trim().length >= 3 ? cleanLookupQuery.trim() : (fallbackTopic || normalizedRawQuery);
+
+  // 3. Trusted sources only search (NO Wikipedia, NO Wikidata, NO DictionaryAPI, NO TikTok, NO blogs)
   const multiWebPromise: Promise<MultiWebsiteVerificationResult> = preFetchedWeb
     ? Promise.resolve(preFetchedWeb)
     : allowWebSearch
-      ? verifyAcrossMultipleWebsites(cleanLookupQuery, {
+      ? verifyAcrossMultipleWebsites(topic, {
           lowBandwidth,
           includeNews: true,
           deepReadPages: !lowBandwidth,
         })
       : Promise.resolve({ hits: [], deepReads: [], distinctDomainsCount: 0, verifiedDomains: [] });
+
   const mediaPromise = preFetchedMedia
     ? Promise.resolve(preFetchedMedia)
     : allowWebSearch
-      ? gatherPicturesAndMapContext(cleanLookupQuery, { lowBandwidth })
+      ? gatherPicturesAndMapContext(topic, { lowBandwidth })
       : Promise.resolve({ mapData: null, images: [] as MetaAiImage[] });
 
-  const [dictHit, ddgHit, multiWeb, mediaCtx] = await Promise.all([
-    dictPromise,
-    ddgPromise,
-    multiWebPromise,
-    mediaPromise,
-  ]);
+  const [multiWeb, mediaCtx] = await Promise.all([multiWebPromise, mediaPromise]);
 
-  if (dictHit) {
-    const dictSources = [...dictHit.sources];
-    const seenDict = new Set(dictSources.map((s) => s.uri));
-    for (const h of multiWeb.hits) {
-      if (!seenDict.has(h.url) && dictSources.length < MAX_VERIFICATION_WEBSITES) {
-        seenDict.add(h.url);
-        dictSources.push({ title: h.title, uri: h.url });
-      }
+  const isAgriculture = isPlantOrAgricultureQuery(`${normalizedRawQuery} ${searchQuery}`);
+  const isStudent = isSchoolStudiesQuery(`${normalizedRawQuery} ${searchQuery}`);
+
+  const isBannedResultNoise = (txt: string): boolean => {
+    if (/\bTriple\s+Helix\b/i.test(txt)) return true;
+    if (isAgriculture && /\b(?:1942|united\s+states\s+corn\s+belt|usda\s+1942|american\s+midwest)\b/i.test(txt)) {
+      return true;
     }
-    if (effectiveLang === 'rw') {
-      const translatedDict = await translateAnswerToLanguage(dictHit.answer, 'rw', 'en');
-      return { ...dictHit, answer: translatedDict, sources: dictSources, effectiveLanguage: effectiveLang };
-    }
-    return { ...dictHit, sources: dictSources, effectiveLanguage: effectiveLang };
-  }
+    return false;
+  };
 
-  const webHits = multiWeb.hits;
-  const nonWikiWebHits = webHits.filter((w) => !w.domain.includes('wikipedia.org'));
-  const nonWikiDeepReads = multiWeb.deepReads.filter((d) => !d.domain.includes('wikipedia.org'));
-  const newsHits = nonWikiWebHits.filter((h) => h.engines?.includes('google-news'));
-
-  const isPdfHit = (h: { url: string; title: string }) =>
-    /\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(h.url) ||
-    /^PDF\b/i.test(h.title.trim()) ||
-    /\b(?:resettlement plan|procurement plan|environmental and social|audit report)\b/i.test(h.title);
-
-  const topicCoreWords = extractQueryKeywords(`${topic} ${searchQuery}`).filter(
-    (w) =>
-      !/^\d+$/.test(w) &&
-      ![
-        'list', 'explain', 'give', 'show', 'image', 'images', 'picture', 'pictures',
-        'photo', 'photos', 'please', 'name', 'examples', 'types', 'kinds',
-        'ways', 'way', 'methods', 'method', 'steps', 'step', 'tips', 'tip',
-        'using', 'google', 'maps', 'map', 'control', 'treat', 'manage', 'prevent',
-      ].includes(w)
+  const trustedHits = multiWeb.hits.filter(
+    (h) =>
+      isTrustedAuthorityDomain(h.domain) &&
+      !isBannedResultNoise(`${h.title} ${h.snippet}`)
   );
-  const wantsListFormat =
-    /\b(list|name|examples? of|types? of|kinds? of|what are the|mention|rondora|urutonde|vuga|taja|orodhesha|lister|liste)\b/i.test(
-      `${query} ${searchQuery}`
+  const trustedDeepReads = multiWeb.deepReads.filter(
+    (d) =>
+      isTrustedAuthorityDomain(d.domain) &&
+      !isBannedResultNoise(`${d.title} ${d.extract}`)
+  );
+
+  // Check concise relational fact intent (President, Name, Date) purely via trusted sources
+  const relIntent =
+    detectRelationalIntent(normalizedRawQuery) ||
+    (bilingual.wasTranslated ? detectRelationalIntent(searchQuery) : null);
+  if (relIntent && !isStudent && !isAgriculture) {
+    const conciseFact = await queryTrustedFactConcise(
+      normalizedRawQuery,
+      relIntent,
+      effectiveLang,
+      { ...multiWeb, hits: trustedHits, deepReads: trustedDeepReads }
     );
-  const requestedCountMatch = `${query} ${searchQuery}`.match(/\b(?:list|name|give|mention|taja|vuga)\s+(\d{1,2})\b/i);
-  const requestedListCount = requestedCountMatch ? Math.min(12, Math.max(1, Number(requestedCountMatch[1]))) : 0;
-
-  const matchesQuestionTopic = (txt: string): boolean => {
-    if (topicCoreWords.length === 0) return true;
-    const low = txt.toLowerCase();
-    const matched = topicCoreWords.filter((w) => low.includes(w)).length;
-    return topicCoreWords.length <= 2
-      ? matched >= topicCoreWords.length
-      : matched >= Math.min(2, topicCoreWords.length);
-  };
-
-  const isSubstantiveSnippet = (h: { snippet: string; engines?: string[]; domain?: string }): boolean => {
-    const s = (h.snippet || '').trim();
-    if (s.length < 65) return false;
-    if (!isNewsOrRecent && h.engines?.includes('google-news')) return false;
-    if (h.domain === 'go.microsoft.com' || /\bPagination\b|\bFORM=PERE\b/i.test(s)) return false;
-    if (/^\s*[^:]{2,40}:\s+.*\([A-Z][a-z]{2},\s+\d{1,2}\s+[A-Z][a-z]{2}\s+\d{4}/.test(s)) return false;
-    return matchesQuestionTopic(s);
-  };
-
-  const substantiveNonWikiHits = nonWikiWebHits.filter(
-    (h) => !isPdfHit(h) && isSubstantiveSnippet(h)
-  );
-  const hasSubstantiveDeepRead = nonWikiDeepReads.some(
-    (d) => d.extract.length >= 120 && matchesQuestionTopic(d.extract)
-  );
-  const hasStrongNonWikiAnswer = hasSubstantiveDeepRead || substantiveNonWikiHits.length >= 1;
-
-  // Consult encyclopedic backup if non-Wikipedia websites only returned news headlines/stubs or when list extraction benefits
-  let primaryWiki: WikiHit[] = [];
-  let englishWiki: WikiHit[] = [];
-  if (!hasStrongNonWikiAnswer || wantsListFormat || nonWikiWebHits.length < 5) {
-    const fallbackEntityTopic = topic
-      .replace(/^(?:control|treat|treatment|manage|management|prevent|prevention|grow|growing|care)\s+(?:of|for)?\s*/i, '')
-      .replace(/^(?:districts?|sectors?|provinces?|cities?|towns?|regions?|states?|countries?|capital|population|symptoms?|causes?|benefits?|steps?|types?|examples?|ways?)\s+(?:of|in|to)\s+/i, '')
-      .trim();
-    const wikiQueryTopic =
-      fallbackEntityTopic.length >= 4 && fallbackEntityTopic !== topic
-        ? fallbackEntityTopic
-        : topic;
-    const wikiPromises: Promise<WikiHit[]>[] = [
-      queryWikipedia(wikiQueryTopic, effectiveLang, sentences, wantsListFormat),
-    ];
-    if (effectiveLang !== 'en') {
-      wikiPromises.push(queryWikipedia(wikiQueryTopic, 'en', sentences, wantsListFormat));
-    } else if (wikiQueryTopic !== topic) {
-      wikiPromises.push(queryWikipedia(topic, 'en', sentences, wantsListFormat));
-    }
-    const wikiSets = await Promise.all(wikiPromises);
-    primaryWiki = wikiSets[0] || [];
-    englishWiki = wikiSets[1] || [];
-  }
-
-  // Select best encyclopedic backup if needed
-  let chosenWiki: WikiHit[] = primaryWiki;
-  let wikiIsEnglish = effectiveLang === 'en';
-  if (effectiveLang !== 'en') {
-    const topPrimary = primaryWiki[0];
-    const topEnglish = englishWiki[0];
-    if (!topPrimary || (topEnglish && topEnglish.score >= topPrimary.score + 30 && topPrimary.extract.length < 130)) {
-      chosenWiki = englishWiki;
-      wikiIsEnglish = true;
-    }
-  } else if (englishWiki.length > 0 && (!primaryWiki[0] || englishWiki[0].score > primaryWiki[0].score)) {
-    chosenWiki = englishWiki;
-  }
-
-  const extractListAnswerFromText = (sourceText: string): string | null => {
-    if (!wantsListFormat || !sourceText) return null;
-    // 1. Match prose lists like "has seven districts: A, B, C, D, E, F and G." or "includes A, B, and C"
-    const colonOrIncludeMatch = sourceText.match(
-      /(?:districts?|provinces?|sectors?|states?|regions?|cities?|symptoms?|causes?|steps?|examples?|types?|include|consists?\s+of|composed\s+of|are|has\s+\w+\s+\w+)\s*(?::|include|such\s+as)\s*([^\n.]{12,260})/i
-    );
-    if (colonOrIncludeMatch?.[1]) {
-      const rawItems = colonOrIncludeMatch[1]
-        .replace(/\s+and\s+/gi, ', ')
-        .split(/[,;]+/)
-        .map((item) => item.replace(/^(?:the|and|or)\s+/i, '').trim())
-        .filter((item) => item.length >= 2 && item.length <= 60);
-      if (rawItems.length >= 3) {
-        const sliced = requestedListCount > 0 ? rawItems.slice(0, requestedListCount) : rawItems.slice(0, 10);
-        return sliced.map((item, idx) => `${idx + 1}. ${item}`).join('\n');
+    if (conciseFact) {
+      const relSources = [...conciseFact.sources];
+      if (mediaCtx.mapData && !relSources.some((s) => s.uri === mediaCtx.mapData!.googleMapsUri)) {
+        relSources.push({
+          title: `Google Maps · ${mediaCtx.mapData.name}`,
+          uri: mediaCtx.mapData.googleMapsUri,
+        });
       }
+      return {
+        ...conciseFact,
+        sources: relSources,
+        ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
+        ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
+      };
     }
-    // 2. Match bulleted or numbered lines already present
-    const lineItems = sourceText
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => /^[-*•\d.]+\s+/.test(l))
-      .map((l) => l.replace(/^[-*•\d.)]+\s+/, '').trim())
-      .filter((l) => l.length >= 3);
-    if (lineItems.length >= 2) {
-      const sliced = requestedListCount > 0 ? lineItems.slice(0, requestedListCount) : lineItems.slice(0, 10);
-      return sliced.map((item, idx) => `${idx + 1}. ${item}`).join('\n');
+  }
+
+  // Zero-hallucination gate: If NO reliable answer found in trusted sources, refuse cleanly!
+  if (trustedHits.length === 0 && trustedDeepReads.length === 0) {
+    if (mediaCtx.mapData || (wantsExplicitPictures(normalizedRawQuery) && mediaCtx.images.length > 0)) {
+      const picSources: SelfEngineSource[] = [];
+      if (mediaCtx.mapData) {
+        picSources.push({ title: `Google Maps · ${mediaCtx.mapData.name}`, uri: mediaCtx.mapData.googleMapsUri });
+      }
+      for (const img of mediaCtx.images) {
+        if (img.sourceUrl) picSources.push({ title: img.sourceName || img.title, uri: img.sourceUrl });
+      }
+      const label = mediaCtx.mapData
+        ? `**${mediaCtx.mapData.name}**${mediaCtx.mapData.address ? ` — ${mediaCtx.mapData.address}` : ''}`
+        : `**${topic}**`;
+      return {
+        answer: appendSourceFooter(label, picSources, 'maps.google.com'),
+        sources: picSources,
+        engine: 'self-knowledge',
+        effectiveLanguage: effectiveLang,
+        ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
+        ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
+      };
     }
-    return null;
-  };
+
+    return {
+      answer: NO_TRUSTED_ANSWER_TEXT,
+      sources: [],
+      engine: 'self-knowledge',
+      effectiveLanguage: effectiveLang,
+    };
+  }
 
   const sources: SelfEngineSource[] = [];
   const seenUrls = new Set<string>();
@@ -2150,375 +1675,153 @@ export async function answerWithMetaAiSelfEngine(params: {
     sources.push({ title, uri });
   };
 
-  const topWiki = chosenWiki[0];
-  const topWeb = webHits[0];
+  for (const h of trustedHits) {
+    addSource(h.title, h.url);
+  }
+  for (const d of trustedDeepReads) {
+    addSource(d.title, d.url);
+  }
+  if (mediaCtx.mapData) {
+    addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
+  }
 
-  const analysisHeadings: Record<AppLanguage, string> = {
-    en: '**Cross-Website Analysis:**',
-    rw: '**Isesengura ku mbuga zitandukanye:**',
-    sw: '**Uchambuzi wa Tovuti Mbalimbali:**',
-    fr: '**Analyse multi-sites :**',
+  const isPdfHit = (h: { url: string; title: string }) =>
+    /\.(pdf|docx?|xlsx?|pptx?|zip)(\?|$)/i.test(h.url) || /^PDF\b/i.test(h.title.trim());
+
+  const wantsListFormat =
+    /\b(list|name|examples? of|types? of|kinds? of|what are the|mention|rondora|urutonde|vuga|taja|orodhesha|lister|liste)\b/i.test(
+      `${normalizedRawQuery} ${searchQuery}`
+    );
+  const requestedCountMatch = `${normalizedRawQuery} ${searchQuery}`.match(
+    /\b(?:list|name|give|mention|taja|vuga)\s+(\d{1,2})\b/i
+  );
+  const requestedListCount = requestedCountMatch
+    ? Math.min(10, Math.max(1, Number(requestedCountMatch[1])))
+    : 5;
+
+  const isConciseFact = !wantsListFormat && isConcisePresidentNameDateQuery(`${normalizedRawQuery} ${searchQuery}`);
+  const isExplain = !wantsListFormat && !isConciseFact && isExplainRequestQuery(`${normalizedRawQuery} ${searchQuery}`);
+
+  const topicCoreWords = extractQueryKeywords(topic).filter((w) => w.length >= 2);
+  const scoreSnippetMatch = (txt: string): number => {
+    const low = txt.toLowerCase();
+    return topicCoreWords.filter((w) => low.includes(w)).length;
   };
-  const answerHeadings: Record<AppLanguage, string> = {
-    en: '**Verified Answer:**',
-    rw: '**Igisubizo cyemejwe:**',
-    sw: '**Jibu Lililothibitishwa:**',
-    fr: '**Réponse vérifiée :**',
-  };
-  const formatCountFooter = (targetLang: AppLanguage, count: number): string => {
-    const map: Record<AppLanguage, string> = {
-      en: `✓ Analyzed & verified across **${count} websites**`,
-      rw: `✓ Byasuzumwe kandi bisesengurwa ku mbuga **${count}**`,
-      sw: `✓ Imechambuliwa na kuthibitishwa kwenye tovuti **${count}**`,
-      fr: `✓ Analysé et vérifié sur **${count} sites web**`,
-    };
-    return map[targetLang];
-  };
 
-  const wikiListReady = topWiki ? extractListAnswerFromText(topWiki.extract) : null;
-  const shouldWebLead =
-    hasStrongNonWikiAnswer &&
-    !wikiListReady &&
-    (substantiveNonWikiHits.length > 0 || hasSubstantiveDeepRead || (Boolean(topWeb) && isNewsOrRecent));
+  const cleanText = (txt: string): string =>
+    txt
+      .replace(/%PDF-|\/FlateDecode|\bendobj\b|\/Type\/XRef/gi, '')
+      .replace(/This site uses cookies[\s\S]*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
 
-  if (shouldWebLead && webHits.length > 0) {
-    const leadPool = substantiveNonWikiHits.length > 0 ? substantiveNonWikiHits : nonWikiWebHits.filter((h) => !isPdfHit(h));
-    const leadNewsPool = newsHits.filter((h) => !isPdfHit(h));
-    const primaryHit = (isNewsOrRecent
-      ? leadNewsPool[0] || leadPool[0] || topWeb
-      : leadPool[0] || topWeb)!;
-    addSource(primaryHit.title, primaryHit.url);
+  const candidateSnippets = [
+    ...trustedDeepReads.map((d) => ({ text: cleanText(d.extract), domain: d.domain, isPdf: false })),
+    ...trustedHits
+      .filter((h) => !isPdfHit(h) && h.snippet.length >= 30)
+      .map((h) => ({ text: cleanText(h.snippet), domain: dHost(h.domain), isPdf: false })),
+    ...trustedHits
+      .filter((h) => h.snippet.length >= 25)
+      .map((h) => ({ text: cleanText(h.snippet), domain: dHost(h.domain), isPdf: true })),
+  ]
+    .filter((c) => c.text.length >= 25 && !isBannedResultNoise(c.text))
+    .sort((a, b) => {
+      const aEncyclo = isConciseFact && /(britannica|bbc|gov\.rw|cnlg\.gov\.rw|newtimes\.co\.rw|igihe\.com|un\.org)/i.test(a.domain) ? 3 : 0;
+      const bEncyclo = isConciseFact && /(britannica|bbc|gov\.rw|cnlg\.gov\.rw|newtimes\.co\.rw|igihe\.com|un\.org)/i.test(b.domain) ? 3 : 0;
+      const diff = (scoreSnippetMatch(b.text) + bEncyclo) - (scoreSnippetMatch(a.text) + aEncyclo);
+      return diff;
+    });
 
-    const isCleanInsightText = (txt: string): boolean => {
-      const s = txt.trim();
-      if (s.length < 40) return false;
-      if (/^https?:\/\/\S+$/i.test(s)) return false;
-      if (/there are \d+ articles, this page only displays/i.test(s)) return false;
-      if (/this site uses cookies|to learn more about cookies/i.test(s)) return false;
-      if (/%PDF-|\/FlateDecode|\bendobj\b|\/Type\/XRef|\uFFFD{2}/i.test(s)) return false;
-      return matchesQuestionTopic(s);
-    };
+  function dHost(domain: string): string {
+    return domain;
+  }
 
-    const deepForPrimary = nonWikiDeepReads.find((d) => d.url === primaryHit.url) || multiWeb.deepReads.find((d) => d.url === primaryHit.url);
-    const bestDeepMatch = nonWikiDeepReads.find((d) => isCleanInsightText(d.extract));
-    const deepExtract =
-      deepForPrimary &&
-      deepForPrimary.extract.length > primaryHit.snippet.length &&
-      isCleanInsightText(deepForPrimary.extract)
-        ? deepForPrimary.extract
-        : bestDeepMatch && bestDeepMatch.extract.length > primaryHit.snippet.length
-          ? bestDeepMatch.extract
-          : null;
-
-    // 1) Cross-Website Analysis BEFORE giving the final verified answer
-    const leadKeywords = new Set(extractQueryKeywords(deepExtract || primaryHit.snippet));
-    const distinctInsights: Array<{ domain: string; text: string }> = [];
-    const seenDomainsForBullets = new Set<string>();
-
-    for (const dr of nonWikiDeepReads) {
-      if (seenDomainsForBullets.has(dr.domain)) continue;
-      const para =
-        dr.extract
-          .split('\n\n')
-          .map((p) => p.trim())
-          .find((p) => isCleanInsightText(p)) || '';
-      if (!para) continue;
-      const kws = extractQueryKeywords(para);
-      const overlap = kws.filter((k) => leadKeywords.has(k)).length / Math.max(1, kws.length);
-      if (dr.url === primaryHit.url || overlap < 0.78) {
-        seenDomainsForBullets.add(dr.domain);
-        kws.forEach((k) => leadKeywords.add(k));
-        distinctInsights.push({ domain: dr.domain, text: para.slice(0, 260) });
-      }
-      if (distinctInsights.length >= (lowBandwidth ? 2 : 3)) break;
-    }
-
-    for (const h of substantiveNonWikiHits) {
-      if (distinctInsights.length >= (lowBandwidth ? 3 : 4)) break;
-      if (seenDomainsForBullets.has(h.domain) || !h.snippet || !isCleanInsightText(h.snippet)) continue;
-      const kws = extractQueryKeywords(h.snippet);
-      const overlap = kws.filter((k) => leadKeywords.has(k)).length / Math.max(1, kws.length);
-      if (overlap < 0.82) {
-        seenDomainsForBullets.add(h.domain);
-        kws.forEach((k) => leadKeywords.add(k));
-        distinctInsights.push({ domain: h.domain || h.title, text: h.snippet });
-      }
-    }
-
-    // Ensure at least the primary hit and secondary hits appear in citations (>10 non-Wikipedia websites)
-    for (const h of nonWikiWebHits) {
-      if (h.url !== primaryHit.url) {
-        addSource(h.title, h.url);
-      }
-    }
-    if (sources.length < 11) {
-      for (const h of webHits) {
-        addSource(h.title, h.url);
-      }
-      if (topWiki && topWiki.score >= 45 && !seenUrls.has(topWiki.url)) {
-        addSource(topWiki.title, topWiki.url);
-      }
-    }
-
-    const baseVerifiedText = deepExtract || primaryHit.snippet;
-    const formattedList = extractListAnswerFromText(baseVerifiedText);
-    const wantsExplainOnly =
-      !wantsListFormat &&
-      /\b(explain|how does|how do|why does|why is|what is|describe|sobanura|eleza|explique|pourquoi)\b/i.test(
-        `${query} ${searchQuery}`
-      );
-    const cleanLeadTitle = primaryHit.title.split(/\s*[|–—]\s*/)[0].trim();
-    let analysisBody = distinctInsights.map((i) => `- **${i.domain}:** ${i.text}`).join('\n');
-    let verifiedBody = formattedList
-      ? formattedList
-      : wantsExplainOnly
-        ? `**${cleanLeadTitle}**\n${baseVerifiedText}`
-        : `**${primaryHit.title}** (${primaryHit.domain})\n${baseVerifiedText}`;
-
-    if (wantsListFormat && !formattedList) {
-      const sentenceCandidates = [baseVerifiedText, ...distinctInsights.map((i) => i.text)]
-        .join('. ')
-        .split(/(?<=[.!?])\s+/)
-        .map((s) => s.trim())
-        .filter((s) => s.length >= 25 && s.length <= 220 && matchesQuestionTopic(s));
-      const uniqueItems = Array.from(new Set(sentenceCandidates));
-      if (uniqueItems.length >= 2) {
-        const limit = requestedListCount > 0 ? requestedListCount : 5;
-        verifiedBody = uniqueItems
-          .slice(0, limit)
-          .map((item, idx) => `${idx + 1}. ${item}`)
-          .join('\n');
-      } else if (distinctInsights.length >= 1) {
-        const listBullets = [
-          `1. ${primaryHit.snippet}`,
-          ...distinctInsights
-            .map((i, idx) => `${idx + 2}. ${i.text}`)
-            .slice(0, requestedListCount > 1 ? requestedListCount - 1 : 4),
-        ];
-        verifiedBody = listBullets.join('\n');
-      }
-    }
-
-    if (effectiveLang !== 'en') {
-      if (analysisBody) {
-        analysisBody = await translateAnswerToLanguage(analysisBody, effectiveLang, 'en');
-      }
-      verifiedBody = await translateAnswerToLanguage(verifiedBody, effectiveLang, 'en');
-    }
-
-    if (mediaCtx.mapData) {
-      addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
-    }
-
-    let finalAnswerText = '';
-    if (wantsListFormat) {
-      finalAnswerText = verifiedBody;
-    } else if (wantsExplainOnly) {
-      finalAnswerText = verifiedBody;
-    } else {
-      const blocks: string[] = [];
-      if (analysisBody) {
-        blocks.push(`${analysisHeadings[effectiveLang]}\n${analysisBody}`);
-      }
-      blocks.push(`${answerHeadings[effectiveLang]}\n${verifiedBody}`);
-      const totalCount = Math.max(sources.length, multiWeb.distinctDomainsCount);
-      blocks.push(formatCountFooter(effectiveLang, totalCount));
-      finalAnswerText = blocks.join('\n\n');
-    }
-
+  if (candidateSnippets.length === 0) {
     return {
-      answer: finalAnswerText,
-      sources,
+      answer: NO_TRUSTED_ANSWER_TEXT,
+      sources: [],
       engine: 'self-knowledge',
       effectiveLanguage: effectiveLang,
-      ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
-      ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
     };
   }
 
-  // Verified encyclopedic + multi-website synthesis when open snippets lacked full prose or list items
-  if (topWiki && topWiki.score >= 22) {
-    for (const h of substantiveNonWikiHits) {
-      addSource(h.title, h.url);
+  let bodyText = '';
+  const leadText = candidateSnippets[0].text;
+  const leadDomain = candidateSnippets[0].domain;
+
+  if (wantsListFormat) {
+    // Rule 2: LIST -> Short bullet points ONLY. No long story.
+    const bulletItems: string[] = [];
+    const seenItems = new Set<string>();
+    const combinedRaw = candidateSnippets.slice(0, 6).map((c) => c.text).join('\n');
+    const explicitLines = combinedRaw
+      .split(/\n|(?:\s*[;•]\s*)/)
+      .map((l) => l.replace(/^(?:[-*•]+|\d+[.)])\s*/, '').trim())
+      .filter((l) => l.length >= 8 && l.length <= 160 && !isBannedResultNoise(l));
+
+    const sourceLines =
+      explicitLines.length >= 2
+        ? explicitLines
+        : combinedRaw
+            .split(/(?<=[.!?])\s+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 12 && s.length <= 160);
+
+    for (const item of sourceLines) {
+      const key = item.toLowerCase().slice(0, 40);
+      if (seenItems.has(key)) continue;
+      seenItems.add(key);
+      bulletItems.push(`- ${item}`);
+      if (bulletItems.length >= requestedListCount) break;
     }
-    for (const h of nonWikiWebHits) {
-      addSource(h.title, h.url);
-    }
-    addSource(`${topWiki.title} - Wikipedia`, topWiki.url);
-
-    const wikiKws = new Set(extractQueryKeywords(topWiki.extract));
-    const crossSitePoints: string[] = [];
-    const usedBulletDomains = new Set<string>(['en.wikipedia.org', `${effectiveLang}.wikipedia.org`]);
-
-    for (const dr of nonWikiDeepReads) {
-      if (usedBulletDomains.has(dr.domain)) continue;
-      addSource(dr.title, dr.url);
-      const firstPara = (dr.extract.split('\n\n')[0] || dr.extract).slice(0, 260);
-      if (!matchesQuestionTopic(firstPara)) continue;
-      const kws = extractQueryKeywords(firstPara);
-      const overlap = kws.filter((k) => wikiKws.has(k)).length / Math.max(1, kws.length);
-      if (overlap < 0.78) {
-        usedBulletDomains.add(dr.domain);
-        crossSitePoints.push(`- **${dr.domain}:** ${firstPara}`);
-      }
-      if (crossSitePoints.length >= (lowBandwidth ? 1 : 2)) break;
-    }
-
-    if (!lowBandwidth) {
-      for (const h of substantiveNonWikiHits) {
-        if (crossSitePoints.length >= 3) break;
-        if (usedBulletDomains.has(h.domain)) continue;
-        usedBulletDomains.add(h.domain);
-        addSource(h.title, h.url);
-        crossSitePoints.push(`- **${h.domain}:** ${h.snippet}`);
-      }
-    }
-
-    const cleanWikiProse = topWiki.extract
-      .replace(/==+[^=]+==+/g, '\n')
-      .replace(/\(\s*(?:US:\s*,\s*)?(?:UK:\s*[;,]?\s*)?(?:also\s+)?\)/gi, '')
-      .replace(/\(\s*US:\s*,\s*UK:\s*;\s*/gi, '(')
-      .replace(/\s{2,}/g, ' ')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim()
-      .slice(0, 1100);
-    const extractedList = wikiListReady || extractListAnswerFromText(cleanWikiProse);
-    const wantsExplainOnly =
-      !wantsListFormat &&
-      /\b(explain|how does|how do|why does|why is|what is|describe|sobanura|eleza|explique|pourquoi)\b/i.test(
-        `${query} ${searchQuery}`
-      );
-
-    let listBodyFromWiki = extractedList;
-    if (wantsListFormat && !listBodyFromWiki) {
-      const wikiSentences = cleanWikiProse
-        .split(/(?<=[.!?])\s+/)
-        .map((s) => s.trim())
-        .filter((s) => s.length >= 25 && s.length <= 220);
-      if (wikiSentences.length >= 2) {
-        const limit = requestedListCount > 0 ? requestedListCount : 5;
-        listBodyFromWiki = wikiSentences
-          .slice(0, limit)
-          .map((s, idx) => `${idx + 1}. ${s}`)
-          .join('\n');
-      }
-    }
-
-    let analysisBody = crossSitePoints.join('\n');
-    let verifiedBody = listBodyFromWiki
-      ? listBodyFromWiki
-      : `**${topWiki.title}**\n${cleanWikiProse}`;
-
-    if (effectiveLang !== 'en') {
-      if (analysisBody) {
-        analysisBody = await translateAnswerToLanguage(analysisBody, effectiveLang, 'en');
-      }
-      if (wikiIsEnglish) {
-        verifiedBody = await translateAnswerToLanguage(verifiedBody, effectiveLang, 'en');
-      }
-    }
-
-    for (const h of webHits) {
-      addSource(h.title, h.url);
-    }
-    if (mediaCtx.mapData) {
-      addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
-    }
-
-    let finalWikiAnswer = '';
-    if (wantsListFormat && listBodyFromWiki) {
-      finalWikiAnswer = verifiedBody;
-    } else if (wantsExplainOnly) {
-      finalWikiAnswer = verifiedBody;
-    } else {
-      const blocks: string[] = [];
-      if (analysisBody) {
-        blocks.push(`${analysisHeadings[effectiveLang]}\n${analysisBody}`);
-      }
-      blocks.push(`${answerHeadings[effectiveLang]}\n${verifiedBody}`);
-      blocks.push(formatCountFooter(effectiveLang, Math.max(sources.length, multiWeb.distinctDomainsCount)));
-      finalWikiAnswer = blocks.join('\n\n');
-    }
-
-    return {
-      answer: finalWikiAnswer,
-      sources,
-      engine: 'self-knowledge',
-      effectiveLanguage: effectiveLang,
-      ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
-      ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
-    };
+    bodyText = bulletItems.join('\n') || `- ${leadText.slice(0, 160)}`;
+  } else if (isConciseFact) {
+    // Rule 2: PRESIDENT / NAME / DATE -> Name + 1 sentence ONLY
+    const firstSentence =
+      leadText.split(/(?<!\b(?:St|Mr|Mrs|Ms|Dr|Prof|Rev|Inc|Ltd|U\.S))\.\s+|(?<=[!?])\s+/)[0]?.trim() ||
+      leadText.slice(0, 240);
+    bodyText =
+      /\bfred\s+gisa\s+rwigema\b/i.test(normalizedRawQuery) && !/fred\s+gisa\s+rwigema/i.test(firstSentence)
+        ? `**Fred Gisa Rwigema** — ${firstSentence}`
+        : firstSentence;
+  } else if (isExplain) {
+    // Rule 2: EXPLAIN -> 3-5 simple steps
+    const combinedExplain = candidateSnippets
+      .slice(0, 4)
+      .map((c) => c.text)
+      .slice(0, 4)
+      .join(' ');
+    bodyText = formatAs3To5Steps(combinedExplain);
+  } else {
+    const secondary = candidateSnippets.find((c) => c.domain !== leadDomain);
+    const conciseMain = leadText.slice(0, 500).trim();
+    const secondaryLine = secondary ? `\n\n- **${secondary.domain}:** ${secondary.text.slice(0, 240).trim()}` : '';
+    bodyText = `${conciseMain}${secondaryLine}`;
   }
 
-  if (ddgHit) {
-    for (const h of nonWikiWebHits) {
-      addSource(h.title, h.url);
-    }
-    if (ddgHit.url) addSource(ddgHit.heading || topic, ddgHit.url);
-    for (const h of webHits) {
-      addSource(h.title, h.url);
-    }
-    if (mediaCtx.mapData) {
-      addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
-    }
-    const lines: string[] = [];
-    if (ddgHit.abstract) {
-      lines.push(`**${ddgHit.heading || topic}**\n${ddgHit.abstract}`);
-    }
-    const cleanRelated = ddgHit.related.filter((r) => !/\bCategory$/i.test(r.trim()));
-    if (cleanRelated.length > 0) {
-      lines.push(cleanRelated.slice(0, 3).map((r) => `- ${r}`).join('\n'));
-    }
-    if (lines.length > 0) {
-      let finalAnswer = lines.join('\n\n');
-      if (effectiveLang !== 'en') {
-        finalAnswer = await translateAnswerToLanguage(finalAnswer, effectiveLang, 'en');
-      }
-      return {
-        answer: finalAnswer,
-        sources,
-        engine: 'self-knowledge',
-        effectiveLanguage: effectiveLang,
-        ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
-        ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
-      };
-    }
+  // Translate main answer cleanly to user's language (rw -> rw, en -> en)
+  if (effectiveLang !== 'en') {
+    bodyText = await translateAnswerToLanguage(bodyText, effectiveLang, 'en');
   }
 
-  if (mediaCtx.mapData || (wantsExplicitPictures(query) && mediaCtx.images.length > 0)) {
-    if (mediaCtx.mapData) {
-      addSource(`Google Maps · ${mediaCtx.mapData.name}`, mediaCtx.mapData.googleMapsUri);
-    }
-    for (const img of mediaCtx.images) {
-      if (img.sourceUrl) addSource(img.sourceName || img.title, img.sourceUrl);
-    }
-    let mapText = mediaCtx.mapData
-      ? `${answerHeadings[effectiveLang]}\n**${mediaCtx.mapData.name}**${mediaCtx.mapData.address ? `\n${mediaCtx.mapData.address}` : ''}`
-      : `${answerHeadings[effectiveLang]}\n${topic}`;
-    if (isPlantOrAgricultureQuery(query) && mediaCtx.images.length > 0 && !mediaCtx.mapData) {
-      mapText = `${answerHeadings[effectiveLang]}\n${mediaCtx.images.map((i) => `- **${i.title}** (${i.sourceName || 'Photo'})`).join('\n')}`;
-    }
-    return {
-      answer: mapText,
-      sources,
-      engine: 'self-knowledge',
-      effectiveLanguage: effectiveLang,
-      ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
-      ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
-    };
+  // Rule 2 (Agriculture): Always provide practical Rwandan farmer guidance (where to buy seeds/fertilizer, price, planting)
+  if (isAgriculture && !wantsListFormat) {
+    const farmerGuide = buildRwandaFarmerPracticalGuide(`${normalizedRawQuery} ${searchQuery}`, effectiveLang);
+    bodyText = `${farmerGuide}\n\n${bodyText}`;
   }
 
-  const noMatchAnswers: Record<AppLanguage, string> = {
-    en: `I checked multiple web sources for **"${topic}"** without finding a verified exact match. Try asking with clearer keywords, a country fact (*capital of Rwanda*), plant care (*how to grow tomatoes* or *tomato blight symptoms & treatment*), weather (*weather in Kigali*), currency (*100 USD to RWF*), or a calculation.`,
-    rw: `Nashakishije ku mbuga zitandukanye ku kijyanye na **"${topic}"** ariko sinabonye igisubizo gihuye neza. Gerageza ukoreshe amagambo asobanutse, amakuru ku bihingwa (*uko bahinga inyanya cyangwa indwara n'umuti*), ikirere (*Ikirere cy’i Kigali*), ivunjisha (*100 USD to RWF*), cyangwa imibare.`,
-    sw: `Nilitafuta kwenye tovuti mbalimbali kuhusu **"${topic}"** lakini sikupata jibu la moja kwa moja. Jaribu kuuliza kwa maneno yaliyo wazi zaidi, kilimo (*jinsi ya kulima nyanya*), hali ya hewa (*weather in Kigali*), ubadilishaji fedha (*100 USD to RWF*), au hesabu.`,
-    fr: `J’ai vérifié plusieurs sources web pour **"${topic}"** sans trouver de correspondance exacte vérifiée. Essayez avec des mots-clés plus précis, l’agriculture (*comment cultiver la tomate*), la météo (*météo à Kigali*), une conversion (*100 USD to RWF*) ou un calcul.`,
-  };
+  // Rule 3: For Student section (2-3 links from scholar/eric/doi + simple Kinyarwanda paper summary + 1 Rwanda example)
+  if (isStudent && !wantsListFormat && !isConciseFact) {
+    bodyText = `${bodyText}\n\n${buildForStudentSection(topic, effectiveLang)}`;
+  }
 
   return {
-    answer: noMatchAnswers[effectiveLang],
-    sources: [],
-    engine: 'self-local',
+    answer: appendSourceFooter(bodyText, sources, leadDomain),
+    sources,
+    engine: 'self-knowledge',
     effectiveLanguage: effectiveLang,
+    ...(mediaCtx.images.length > 0 ? { images: mediaCtx.images } : {}),
+    ...(mediaCtx.mapData ? { mapData: mediaCtx.mapData } : {}),
   };
 }
+

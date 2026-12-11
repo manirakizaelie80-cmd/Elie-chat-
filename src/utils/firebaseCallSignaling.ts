@@ -10,7 +10,13 @@ import {
   where,
   limit 
 } from 'firebase/firestore';
-import { db, handleFirestoreError, isQuotaSaverActive, OperationType } from '../firebase';
+import {
+  db,
+  handleFirestoreError,
+  isFirebaseSessionAuthenticated,
+  isQuotaSaverActive,
+  OperationType,
+} from '../firebase';
 import { isLowBandwidthConnection } from './networkSaver';
 import { CallSession, User } from '../types';
 
@@ -266,7 +272,7 @@ export function subscribeIncomingCalls(
   onIncomingCall: (call: CallSession) => void,
   onCallCancelled?: (callId: string) => void
 ): () => void {
-  if (!currentUserId || isQuotaSaverActive()) {
+  if (!currentUserId || !isFirebaseSessionAuthenticated(currentUserId) || isQuotaSaverActive()) {
     return () => {};
   }
   const path = 'calls';
